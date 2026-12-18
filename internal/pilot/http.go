@@ -52,7 +52,7 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"POST /admin/v1/preview", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
 	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
@@ -120,6 +120,29 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(w, 200, M{"ok": true})
+	case "/admin/v1/imports":
+		result, e := a.importAPI(r, u)
+		if e != nil {
+			reject(e)
+			return
+		}
+		write(w, 201, result)
+	case "/admin/v1/sandbox":
+		raw, e := io.ReadAll(r.Body)
+		if e != nil {
+			reject(invalid)
+			return
+		}
+		result, e := sandbox(raw)
+		if e != nil {
+			reject(e)
+			return
+		}
+		if a.event(ctx, u.ID, "sandbox", "test-instance", M{"outbound": false}) != nil {
+			reject(unavailable)
+			return
+		}
+		write(w, 200, result)
 	case "/admin/v1/preview":
 		var c Command
 		if u.Role != "reviewer" && u.Role != "operator" {
@@ -377,9 +400,16 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
 			version = init.ProtocolVersion
 		}
-		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.1.0"}, "capabilities": M{"tools": M{}}}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.2.0"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
 	case "ping":
 		reply["result"] = M{}
+	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
+		result, e := a.assets(s, p, service, m.Method, m.Params)
+		if e != nil {
+			reply["error"] = M{"code": -32602, "message": e.Error()}
+		} else {
+			reply["result"] = result
+		}
 	case "tools/list":
 		reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
 	case "tools/call":
