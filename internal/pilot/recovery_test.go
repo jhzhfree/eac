@@ -15,6 +15,9 @@ import (
 )
 
 func isolatedDB(t *testing.T) *pgxpool.Pool {
+	return isolatedSchema(t, "test_"+iam.ID())
+}
+func isolatedSchema(t *testing.T, schema string) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("EAC_TEST_DATABASE")
 	if url == "" {
@@ -25,7 +28,9 @@ func isolatedDB(t *testing.T) *pgxpool.Pool {
 	if e != nil {
 		t.Fatal("database config")
 	}
-	schema := "test_" + iam.ID()
+	if !valid(schema) {
+		t.Fatal("invalid test schema")
+	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	db, e := pgxpool.NewWithConfig(ctx, cfg)
 	if e != nil {

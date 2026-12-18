@@ -79,8 +79,22 @@ func TestCapacityChild(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
+	handler := replicaHandler(t, cfg, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
+	file := os.NewFile(3, "listener")
+	ln, err := net.FileListener(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	server := http.Server{ReadHeaderTimeout: 4 * time.Second, Handler: handler}
+	if err := server.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func replicaHandler(t *testing.T, cfg replicaConfig, clientTLS *tls.Config) http.Handler {
 	backend := &Backend{Environment: "test", Zone: "test", Endpoint: cfg.Endpoint, Writes: true, client: &http.Client{
-		Timeout: 4 * time.Second, Transport: &http.Transport{MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}},
+		Timeout: 4 * time.Second, Transport: &http.Transport{MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, TLSClientConfig: clientTLS},
 	}}
 	opts, err := pgxpool.ParseConfig(os.Getenv("EAC_TEST_DATABASE"))
 	if err != nil {
@@ -92,21 +106,15 @@ func TestCapacityChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close)
 	cache := redis.NewClient(&redis.Options{Addr: os.Getenv("EAC_TEST_REDIS")})
-	defer cache.Close()
+	t.Cleanup(func() { _ = cache.Close() })
 	cache.AddHook(cacheTiming{})
 	// Only the child process trusts the mock's certificate for online probes.
 	keyClient = &http.Client{Transport: issuerTiming{backend.client.Transport}, Timeout: 2 * time.Second}
 	app := &App{Strict: true, Epoch: "capacity", IDP: cfg.Endpoint, DB: db, Cache: cache, Backend: backend, Transport: measuredBackend{backend}, Accounts: cfg.Accounts}
 	handler := app.Handler(t.TempDir())
-	file := os.NewFile(3, "listener")
-	ln, err := net.FileListener(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file.Close()
-	server := http.Server{ReadHeaderTimeout: time.Second * 4, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		var stages stageTimes
 		w.Header().Add("Trailer", "X-Platform-Ns")
@@ -116,8 +124,5 @@ func TestCapacityChild(t *testing.T) {
 			w.Header().Set("X-Platform-Ns", strconv.FormatInt(int64(time.Since(start)-upstream), 10))
 			w.Header().Set("X-Test-Stages", stages.encode())
 		}
-	})}
-	if err := server.Serve(ln); err != nil {
-		t.Fatal(err)
-	}
+	})
 }

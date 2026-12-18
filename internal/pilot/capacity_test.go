@@ -35,38 +35,26 @@ func TestReplicaTraffic(t *testing.T) {
 		t.Skip("requires isolated Redis")
 	}
 	ctx := t.Context()
-	db := isolatedDB(t)
+	network := os.Getenv("EAC_NETWORK_BENCH") == "1"
+	schema := "test_" + iam.ID()
+	if network {
+		schema = networkSchema(t)
+	}
+	db := isolatedSchema(t, schema)
 	if _, err := db.Exec(ctx, ProductionSchema+"UPDATE eac_guard SET ready=true,epoch='capacity'"); err != nil {
 		t.Fatal(err)
 	}
 	var writes atomic.Int32
-	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/jwks" {
-			write(w, 200, M{"keys": []M{{"kty": "RSA", "n": "AQAB", "e": "AQAB"}}})
-			return
-		}
-		who := r.URL.Query().Get("requester")
-		n := 10
-		if r.Method == "POST" {
-			var in ticket.Item
-			if json.NewDecoder(r.Body).Decode(&in) != nil {
-				w.WriteHeader(400)
-				return
-			}
-			who = in.Requester
-			n = 1
-			writes.Add(1)
-		}
-		items := make([]ticket.Item, n)
-		for i := range items {
-			items[i] = ticket.Item{ID: int64(i + 1), Title: strings.Repeat("x", 137), Project: "it", Requester: who}
-		}
-		time.Sleep(20 * time.Millisecond)
-		write(w, 200, items)
-	}))
-	defer backend.Close()
-	backend.Client().Transport.(*http.Transport).MaxIdleConnsPerHost = 48
-	b := &Backend{Environment: "test", Zone: "test", Endpoint: backend.URL, client: backend.Client(), Writes: true}
+	var backend *httptest.Server
+	b := &Backend{Environment: "test", Zone: "test", Writes: true}
+	if network {
+		b.Endpoint = mockURL
+	} else {
+		backend = httptest.NewTLSServer(mockHandler(&writes))
+		defer backend.Close()
+		backend.Client().Transport.(*http.Transport).MaxIdleConnsPerHost = 48
+		b.Endpoint, b.client = backend.URL, backend.Client()
+	}
 	accounts := map[string]ticket.Account{"desk": {Token: iam.ID(), Project: "it", Write: true}}
 	var servers []string
 	a := &App{DB: db, Backend: b}
@@ -94,7 +82,24 @@ func TestReplicaTraffic(t *testing.T) {
 		t.Fatal(e)
 	}
 	capacity := os.Getenv("EAC_CAPACITY") == "1"
-	for range 3 {
+	if network {
+		if !capacity {
+			t.Fatal("network mode requires load settings")
+		}
+		_, err := db.Exec(ctx, "GRANT USAGE ON SCHEMA "+schema+` TO bench_gateway;
+        GRANT SELECT ON control,eac_guard TO bench_gateway;
+        GRANT SELECT,INSERT,UPDATE ON calls TO bench_gateway;
+        GRANT INSERT(actor,action,target,detail) ON events TO bench_gateway;
+        GRANT USAGE ON SEQUENCE events_seq_seq TO bench_gateway`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		if network {
+			servers = append(servers, fmt.Sprintf("https://gw%d:8443", i))
+			continue
+		}
 		if capacity {
 			cfg := replicaConfig{backend.URL, db.Config().ConnConfig.RuntimeParams["search_path"], backend.Certificate().Raw, accounts}
 			servers = append(servers, cfg.start(t))
@@ -108,8 +113,14 @@ func TestReplicaTraffic(t *testing.T) {
 		servers = append(servers, server.URL)
 	}
 	transport := &http.Transport{MaxIdleConnsPerHost: 48}
+	if network {
+		transport.TLSClientConfig = benchTLS(t)
+	}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Timeout: 4 * time.Second, Transport: transport}
+	if network {
+		probeNodes(t, &client, servers)
+	}
 	call := func(ctx context.Context, i int, path, body string, stages *stageTimes) (int, []byte, time.Duration) {
 		method := "GET"
 		if body != "" {
@@ -160,6 +171,9 @@ func TestReplicaTraffic(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	if network {
+		writes.Store(remoteWrites(t, &client))
+	}
 	if writes.Load() != 1 || bad.Load() != 0 {
 		t.Fatal("cross replica replay", writes.Load(), bad.Load())
 	}
@@ -277,4 +291,35 @@ func TestReplicaTraffic(t *testing.T) {
 			t.Fatal("revoked credential accepted")
 		}
 	}
+}
+
+func mockHandler(writes *atomic.Int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/writes" {
+			write(w, 200, writes.Load())
+			return
+		}
+		if r.URL.Path == "/.well-known/jwks" {
+			write(w, 200, M{"keys": []M{{"kty": "RSA", "n": "AQAB", "e": "AQAB"}}})
+			return
+		}
+		who := r.URL.Query().Get("requester")
+		n := 10
+		if r.Method == "POST" {
+			var in ticket.Item
+			if json.NewDecoder(r.Body).Decode(&in) != nil {
+				w.WriteHeader(400)
+				return
+			}
+			who = in.Requester
+			n = 1
+			writes.Add(1)
+		}
+		items := make([]ticket.Item, n)
+		for i := range items {
+			items[i] = ticket.Item{ID: int64(i + 1), Title: strings.Repeat("x", 137), Project: "it", Requester: who}
+		}
+		time.Sleep(20 * time.Millisecond)
+		write(w, 200, items)
+	})
 }

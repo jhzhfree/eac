@@ -104,3 +104,7 @@ candidate-test:
 .PHONY: sustained-test
 sustained-test:
 	sh tests/production/sustained.sh
+
+.PHONY: distributed-test
+distributed-test:
+	EAC_NETWORK_BENCH=1 sh tests/production/sustained.sh
