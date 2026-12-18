@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -110,7 +111,60 @@ type snapshot struct {
 	state State
 }
 
+// Only requests already waiting for a connection may share a snapshot query.
+// Seal the group before issuing SQL. A later request must observe any revocation
+// committed after this query began. Per-request permit checks still run separately.
+type snapshotRead struct {
+	done            chan struct{}
+	waiters         atomic.Int32
+	leaderCancelled bool
+	state           State
+	err             error
+}
+
 func (a *App) runtimeState(ctx context.Context) (State, error) {
+	if ctx.Err() != nil {
+		return State{}, unavailable
+	}
+	retried := false
+	for {
+		group := a.pendingRead.Load()
+		if group != nil && group.waiters.Add(1) <= 31 {
+			select {
+			case <-ctx.Done():
+				return State{}, unavailable
+			case <-group.done:
+				if ctx.Err() != nil {
+					return State{}, unavailable
+				}
+				// A disconnected leader cannot authorize anyone. A live
+				// waiter may obtain a fresh read once, never retry an outage.
+				if group.leaderCancelled && !retried {
+					retried = true
+					continue
+				}
+				return group.state, group.err
+			}
+		}
+		next := &snapshotRead{done: make(chan struct{})}
+		if !a.pendingRead.CompareAndSwap(group, next) {
+			continue
+		}
+		conn, err := a.DB.Acquire(ctx)
+		a.pendingRead.CompareAndSwap(next, nil)
+		if err == nil {
+			next.state, next.err = a.readSnapshot(ctx, conn)
+			conn.Release()
+		} else {
+			next.err = unavailable
+		}
+		next.leaderCancelled = next.err != nil && ctx.Err() != nil
+		close(next.done)
+		return next.state, next.err
+	}
+}
+
+func (a *App) readSnapshot(ctx context.Context, conn *pgxpool.Conn) (State, error) {
 	cached := a.snapshot.Load()
 	stamp := ""
 	if cached != nil {
@@ -129,7 +183,7 @@ func (a *App) runtimeState(ctx context.Context) (State, error) {
 		query += ` AND EXISTS (SELECT 1 FROM eac_guard WHERE id=1 AND ready AND epoch=$2 AND schema_version=1 AND NOT pg_is_in_recovery())`
 		args = append(args, a.Epoch)
 	}
-	err := a.DB.QueryRow(ctx, query, args...).Scan(&next.stamp, &data)
+	err := conn.QueryRow(ctx, query, args...).Scan(&next.stamp, &data)
 	if err != nil {
 		return State{}, unavailable
 	}

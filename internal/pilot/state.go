@@ -67,6 +67,7 @@ type Command struct {
 }
 type App struct {
 	snapshot                                        atomic.Pointer[snapshot]
+	pendingRead                                     atomic.Pointer[snapshotRead]
 	Strict                                          bool
 	Epoch, PreviousKey                              string
 	Hub                                             *zone.Hub

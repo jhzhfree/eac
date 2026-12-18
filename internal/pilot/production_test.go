@@ -1,6 +1,7 @@
 package pilot
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
 	"net/http"
 	"net/http/httptest"
@@ -185,5 +187,105 @@ func TestCallRecoveryFence(t *testing.T) {
 		if out.Code != step.want {
 			t.Fatalf("gate %+v got %d", step, out.Code)
 		}
+	}
+}
+
+func TestSnapshotQueue(t *testing.T) {
+	ctx := t.Context()
+	db := isolatedDB(t)
+	if db.Config().MaxConns > 32 {
+		t.Skip("requires small isolated pool")
+	}
+	app := App{DB: db}
+	if _, err := app.runtimeState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var release []func()
+	defer func() {
+		for _, f := range release {
+			f()
+		}
+	}()
+	var held *pgxpool.Conn
+	for range db.Config().MaxConns {
+		c, err := db.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = append(release, c.Release)
+		held = c
+	}
+	results := make(chan bool, 8)
+	for range 8 {
+		go func() {
+			state, err := app.runtimeState(ctx)
+			results <- err == nil && state.Blocked["device/test"]
+		}()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		g := app.pendingRead.Load()
+		if g != nil && g.waiters.Load() == 7 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reads did not join")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := app.runtimeState(cancelCtx); err != unavailable {
+		t.Fatal("cancel accepted")
+	}
+	if _, err := held.Exec(ctx, `UPDATE control SET data=jsonb_set(data,'{Blocked,device/test}','true')`); err != nil {
+		t.Fatal(err)
+	}
+	held.Release()
+	release = release[:len(release)-1]
+	for range 8 {
+		if !<-results {
+			t.Fatal("revocation missed while waiting")
+		}
+	}
+	if app.pendingRead.Load() != nil {
+		t.Fatal("completed query still joinable")
+	}
+	// Exhaust the pool again and cancel only the leader.
+	c, err := db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	leader, stop := context.WithCancel(ctx)
+	defer stop()
+	rejected := make(chan error, 1)
+	go func() { _, err := app.runtimeState(leader); rejected <- err }()
+	waitFor := func(want int32) {
+		t.Helper()
+		until := time.Now().Add(3 * time.Second)
+		for {
+			if g := app.pendingRead.Load(); g != nil && g.waiters.Load() == want {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatal("missing group", want)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitFor(0)
+	go func() {
+		state, err := app.runtimeState(ctx)
+		results <- err == nil && state.Blocked["device/test"]
+	}()
+	waitFor(1)
+	stop()
+	if err := <-rejected; err != unavailable {
+		t.Fatal("cancelled leader", err)
+	}
+	c.Release()
+	if !<-results {
+		t.Fatal("cancelled leader poisoned live read")
 	}
 }
