@@ -210,7 +210,17 @@ func TestReplicaTraffic(t *testing.T) {
 		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
 			count := seconds * rps
 			samples := make([]sample, count)
-			sem := make(chan struct{}, 128)
+			shared := make(chan struct{}, 128)
+			slots := make([]chan struct{}, len(servers))
+			for j := range slots {
+				slots[j] = shared
+				if pacer != nil {
+					// Avoid accumulating more in-flight reads on a slow
+					// replica than it can queue at a quota boundary.
+					slots[j] = make(chan struct{}, maxReadWaiters)
+				}
+			}
+			t.Logf("phase=%d shared=%v slot_limit=%d", phase, pacer == nil, cap(slots[0]))
 			blocked := 0
 			var clock catchupClock
 			if catchup > 0 {
@@ -221,6 +231,7 @@ func TestReplicaTraffic(t *testing.T) {
 				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
 				time.Sleep(time.Until(clock.target(due)))
 				clock.sent(time.Now())
+				sem := slots[i%len(slots)]
 				// Raw mode retains the original immediate drop. The paced
 				// producer can hold one pending admission, never an extra worker.
 				select {
