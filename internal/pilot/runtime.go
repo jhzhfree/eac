@@ -78,7 +78,7 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 	if e = a.event(ctx, p.ID, "authorized", id, info); e != nil {
 		e = unavailable
 	} else {
-		e = a.dispatch(ctx, p, key, gid, g, r, who, in, &out)
+		e = a.dispatch(ctx, p, key, gid, g, r, who, in, &out, 0, s.PolicyID)
 	}
 	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
@@ -103,7 +103,7 @@ func emptyRandom(k string) string {
 	}
 	return k
 }
-func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result) error {
+func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result, fence int64, policy string) error {
 	if n, err := a.Cache.Get(ctx, "failures").Int(); err == nil && n >= 5 {
 		return unavailable
 	}
@@ -116,7 +116,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		return unavailable
 	}
 	latest, current, _, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
-	if !ok || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
+	if !ok || s.PolicyID != policy || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
 	}
 	if r.Source != "" {
@@ -132,7 +132,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 			return unavailable
 		}
 		latest, grant, _, ok := next.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
-		if !ok || latest.ID != r.ID || grant != gid || !p.valid(next) {
+		if !ok || next.PolicyID != policy || latest.ID != r.ID || grant != gid || !p.valid(next) {
 			return denied
 		}
 		items, e := f.read(ctx, who, a.Accounts[g.Account].Project, in)
@@ -147,11 +147,18 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		out.Status = "SUCCESS"
 		return nil
 	}
-	requestID := ""
-	if r.Operation != "list" {
-		requestID = out.ID
+	check := func(c context.Context) bool {
+		if fence != 0 {
+			var live bool
+			if a.DB.QueryRow(c, "SELECT status='DISPATCHING' AND fence=$2 AND expires>now() AND due>now() FROM calls WHERE id=$1", out.ID, fence).Scan(&live) != nil || !live {
+				return false
+			}
+		}
+		return a.stillAllowed(c, p, r, gid, policy)
 	}
-	items, e := a.send(ctx, g.Account, who, r.Operation, requestID, in)
+	requestID := out.ID
+
+	items, e := a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
 	// A single read retry must re-check both credential and grant after the first attempt.
 	if e == downstream && r.Operation == "list" && ctx.Err() == nil {
 		next, err := a.state(ctx)
@@ -162,7 +169,10 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if !allowed || approved != gid || !p.valid(next) {
 			return denied
 		}
-		items, e = a.send(ctx, g.Account, who, r.Operation, requestID, in)
+		items, e = a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
+	}
+	if e == unavailable && s.Systems[r.System].Zone != a.Backend.Zone {
+		return unavailable
 	}
 	if e != nil {
 		out.Status = "FAILED"
@@ -211,7 +221,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 		if p.Delegate != "" {
 			who = p.Delegate
 		}
-		items, e := a.send(ctx, g.Account, who, "receipt", id, Input{})
+		items, e := a.routed(ctx, s, r, g.Account, who, "receipt", id, Input{}, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
 		if e == nil && len(items) == 1 {
 			x.Receipt = items[0].ID
 			x.Status = "SUCCESS"

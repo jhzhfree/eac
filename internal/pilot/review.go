@@ -96,13 +96,14 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	} else if !a.current(&s, r) || r.Status != "pending" || r.Author == u.ID {
 		return denied
 	}
+	rel := s.Releases[c.ID]
 	found := false
 	for name, acct := range a.Accounts {
 		if !acct.Write {
 			continue
 		}
 		found = true
-		if _, e := a.send(ctx, name, "", "probe", "", Input{}); e != nil {
+		if _, e := a.routed(ctx, s, rel, name, "", "probe", "", Input{}, func(context.Context) bool { return true }); e != nil {
 			return e
 		}
 	}

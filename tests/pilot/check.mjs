@@ -44,8 +44,27 @@ const system = {
     Owner: "IT",
     Category: "ITSM",
     Environment: "test",
-    Zone: "desk",
+    Zone: env.EAC_TEST_ZONE ?? "desk",
 };
+if (env.EAC_TEST_ZONE) {
+    await api(author, "/admin/v1/workers", null, 403);
+    const workers = await api(op, "/admin/v1/workers");
+    assert.equal(workers[env.EAC_TEST_ZONE].online, true);
+    await cmd(
+        author,
+        "system",
+        "",
+        { System: { ...system, Zone: "unregistered" } },
+        400,
+    );
+    await cmd(
+        author,
+        "system",
+        "",
+        { System: { ...system, Environment: "production" } },
+        400,
+    );
+}
 await cmd(author, "system", "", { System: system });
 await api(reviewer, "/admin/v1/probe", { Account: "teamA" });
 const releases = {};
@@ -198,6 +217,21 @@ assert.equal(new Set(results.map((x) => x.invocationId)).size, 1);
 const result = await api(tokens.a, "/v1/status/" + results[0].invocationId);
 assert.equal(result.status, "SUCCESS");
 assert.ok(result.ticketId);
+if (env.EAC_TEST_ZONE) {
+    const events = await api(
+        env.PILOT_AUDITOR,
+        "/admin/v1/events?trace=" + result.invocationId,
+    );
+    assert.equal(
+        events.filter(
+            (row) =>
+                row.action === "worker.claim" &&
+                row.detail.zone === env.EAC_TEST_ZONE,
+        ).length,
+        1,
+    );
+    console.log("PASS mTLS remote write and zone-bound claim");
+}
 await api(tokens.b, "/v1/status/" + result.invocationId, null, 403);
 await api(tokens.a, create, { ...input, title: "changed" }, 409);
 console.log("PASS: 50 writes, one invocation, ticket", result.ticketId);

@@ -115,7 +115,7 @@ await cmd(author, "system", "", {
         Owner: "it",
         Category: "ITSM",
         Environment: "test",
-        Zone: "desk",
+        Zone: env.EAC_TEST_ZONE ?? "desk",
     },
 });
 const profile = {
@@ -243,6 +243,55 @@ await api(author, decide, cancelled, 403);
 await api(reviewer, decide, { ...cancelled, Digest: "wrong" }, 403);
 await api(op, decide, { ...cancelled, Action: "cancel" });
 await wait(cancelled.ID, "CANCELLED");
+if (env.EAC_TEST_OUTAGE === "1" && env.EAC_TEST_ZONE === "branch") {
+    const { execFileSync } = await import("node:child_process");
+    function worker(action) {
+        execFileSync("docker", [
+            "compose",
+            "-f",
+            "deploy/compose/compose.yaml",
+            "-f",
+            "deploy/compose/pilot.yaml",
+            "-f",
+            "deploy/compose/enterprise.yaml",
+            action,
+            "worker",
+        ]);
+    }
+    async function health(expected) {
+        for (let i = 0; i < 40; i++) {
+            if ((await api(op, "/admin/v1/workers")).branch.online === expected)
+                return;
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        throw Error("unexpected worker health");
+    }
+    await health(true);
+    const queued = await submit();
+    worker("stop");
+    try {
+        await health(false);
+        await machine(call + "list", {}, 503);
+        await api(reviewer, decide, queued);
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        assert.equal(
+            (await machine("/v1/status/" + queued.ID, null, 202)).status,
+            "QUEUED",
+        );
+    } finally {
+        worker("start");
+    }
+    await health(true);
+    assert.ok((await wait(queued.ID, "SUCCESS")).ticketId);
+    const trace = await api(
+        env.PILOT_AUDITOR,
+        "/admin/v1/events?trace=" + queued.ID,
+    );
+    assert.equal(trace.filter((x) => x.action === "worker.claim").length, 1);
+    console.log(
+        "PASS disconnected queue, no local fallback, one claim on recovery",
+    );
+}
 const accepted = await submit();
 await api(reviewer, decide, accepted);
 await api(reviewer, decide, accepted);

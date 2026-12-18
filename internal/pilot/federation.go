@@ -122,6 +122,13 @@ func (f *Source) read(ctx context.Context, who, project string, in Input) ([]tic
 }
 func (a *App) revision(m Manifest, x System) string {
 	parts := []any{m, x, a.Backend.Fingerprint()}
+	if x.Zone != a.Backend.Zone {
+		b, ok := a.Hub.Route(x.Zone)
+		if !ok || b.Environment != x.Environment {
+			return ""
+		}
+		parts = append(parts, b)
+	}
 	if m.Source != "" {
 		f := a.sources[m.Source]
 		if f == nil || m.Operation != "list" || len(m.Pin) != 64 || x.Zone != a.Backend.Zone {

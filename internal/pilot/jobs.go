@@ -244,7 +244,7 @@ func (a *App) work(ctx context.Context) {
 		if p.Delegate != "" {
 			who = p.Delegate
 		}
-		e = a.dispatch(ctx, p, j.Tool, gid, g, r, who, j.Input, &result)
+		e = a.dispatch(ctx, p, j.Tool, gid, g, r, who, j.Input, &result, fence, j.Policy)
 		if e != nil && result.Status == "DENIED" && (e == limited || e == unavailable) && fence < 5 {
 			// Only retry known pre-dispatch failures.
 			a.DB.Exec(ctx, "UPDATE calls SET status='QUEUED',due=now()+interval '2 seconds' WHERE id=$1 AND fence=$2 AND status='DISPATCHING'", id, fence)

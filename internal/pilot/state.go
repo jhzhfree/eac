@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/jhzhfree/eac/internal/zone"
 	"github.com/redis/go-redis/v9"
 	"net/http"
 	"strings"
@@ -63,6 +64,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	Hub                                             *zone.Hub
 	sources                                         map[string]*Source
 	Evaluator                                       PolicyEvaluator
 	Transport                                       Connector
@@ -229,7 +231,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 	case "system":
 		x := c.System
-		if !valid(x.Code, x.Zone) || x.Name == "" || x.Owner == "" || x.Category == "" || x.Environment != a.Backend.Environment || x.Zone != a.Backend.Zone {
+		if !valid(x.Code, x.Zone) || x.Name == "" || x.Owner == "" || x.Category == "" || x.Environment != a.Backend.Environment || !a.validZone(x) {
 			return nil, invalid
 		}
 		if _, ok := s.Systems[x.Code]; ok {

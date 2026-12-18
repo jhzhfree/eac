@@ -34,3 +34,21 @@ enterprise-sdk:
 .PHONY: enterprise-test
 enterprise-test:
 	EAC_TEST_ENTERPRISE=1 EAC_TEST_JAVA=1 $(MAKE) enterprise-sdk
+
+enterprise_compose = docker compose -f deploy/compose/compose.yaml -f deploy/compose/pilot.yaml -f deploy/compose/enterprise.yaml
+.PHONY: enterprise enterprise-worker enterprise-stop
+enterprise: standard
+	$(MAKE) enterprise-worker
+enterprise-worker:
+	CGO_ENABLED=0 GOOS=linux go build -o .pilot/worker ./cmd/worker
+	chmod 755 .pilot/worker
+	python3 deploy/compose/enterprise.py
+	$(enterprise_compose) config -q
+	$(enterprise_compose) up -d --no-deps --force-recreate eac worker
+enterprise-stop:
+	$(enterprise_compose) down
+
+.PHONY: enterprise-zone-test
+enterprise-zone-test:
+	EAC_TEST_ZONE=branch $(MAKE) enterprise-test
+	EAC_TEST_ZONE=branch $(MAKE) standard-test

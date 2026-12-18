@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/pilot"
 	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/jhzhfree/eac/internal/zone"
 	"github.com/redis/go-redis/v9"
 	"log"
 	"os"
@@ -69,6 +70,24 @@ func main() {
 				log.Fatal("HTTPS required")
 			}
 		}
+	}
+	if dir := os.Getenv("WORKER_DIR"); dir != "" {
+		hub, err := zone.LoadHub(dir)
+		if err != nil {
+			log.Fatal("worker registry")
+		}
+		if _, overlap := hub.Route(b.Zone); overlap {
+			log.Fatal("local zone cannot be remote")
+		}
+		cfg, err := zone.TLS(dir, true)
+		if err != nil {
+			log.Fatal("worker TLS")
+		}
+		a.Hub = hub
+		srv := ticket.Server(hub)
+		srv.Addr = ":8443"
+		srv.TLSConfig = cfg
+		go func() { log.Fatal(srv.ListenAndServeTLS("", "")) }()
 	}
 	ctxWorker, stop := context.WithCancel(context.Background())
 	defer stop()

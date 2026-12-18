@@ -1,0 +1,29 @@
+services:
+  eac:
+    environment:
+      WORKER_DIR: /worker-tls
+    volumes:
+      - ../../.pilot/mtls/hub:/worker-tls:ro
+    networks: [workerlink]
+  worker:
+    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    entrypoint: /worker
+    user: "65534"
+    read_only: true
+    networks: [workerlink, ticketnet]
+    volumes:
+      - ../../.pilot/worker:/worker:ro
+      - ../../.pilot/mtls/worker:/worker-tls:ro
+    environment:
+      WORKER_DIR: /worker-tls
+      GATEWAY: https://eac:8443
+      TENANT: pilot
+      ZONE: branch
+      ENVIRONMENT: test
+      BACKEND: http://tickets:8080
+      NETWORK: 172.16.0.0/12
+      ENABLE_WRITES: "yes"
+      ACCOUNTS: '{"teamA":{"token":"${PILOT_ACCOUNT_A:?}","project":"support","write":true},"teamB":{"token":"${PILOT_ACCOUNT_B:?}","project":"support","write":false}}'
+networks:
+  workerlink:
+    internal: true

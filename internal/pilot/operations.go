@@ -83,7 +83,14 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 	if g.Delegate != "" {
 		who = g.Delegate
 	}
-	items, e := a.send(ctx, g.Account, who, "receipt", c.ID, Input{})
+	items, e := a.routed(ctx, s, r, g.Account, who, "receipt", c.ID, Input{}, func(ctx context.Context) bool {
+		next, err := a.state(ctx)
+		if err != nil {
+			return false
+		}
+		rr, _, gg, yes := next.permit(id, key, "invoke", g.Delegate, time.Now().Unix())
+		return yes && rr.ID == r.ID && gg.Account == g.Account && a.current(&next, rr)
+	})
 	if e != nil {
 		return M{"status": "UNKNOWN"}, nil
 	}

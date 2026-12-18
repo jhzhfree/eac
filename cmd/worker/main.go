@@ -1,0 +1,33 @@
+// Command worker runs a single outbound-only EAC zone executor.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/jhzhfree/eac/internal/pilot"
+	"github.com/jhzhfree/eac/internal/zone"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func main() {
+	b := &pilot.Backend{Endpoint: os.Getenv("BACKEND"), Environment: os.Getenv("ENVIRONMENT"), Zone: os.Getenv("ZONE"), Network: os.Getenv("NETWORK"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
+	a := pilot.App{Backend: b}
+	if b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0 {
+		log.Fatal("invalid worker profile")
+	}
+	if len(os.Args) == 2 && os.Args[1] == "profile" {
+		fmt.Println(a.WorkerProfile())
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	binding := zone.Binding{Tenant: os.Getenv("TENANT"), Zone: b.Zone, Environment: b.Environment, Profile: a.WorkerProfile()}
+	if err := zone.Run(ctx, os.Getenv("WORKER_DIR"), os.Getenv("GATEWAY"), binding, a.ExecuteTask); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatal("worker startup failed")
+	}
+}
