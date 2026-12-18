@@ -211,6 +211,7 @@ func TestReplicaTraffic(t *testing.T) {
 			count := seconds * rps
 			samples := make([]sample, count)
 			sem := make(chan struct{}, 128)
+			blocked := 0
 			var clock catchupClock
 			if catchup > 0 {
 				clock.interval = time.Second / time.Duration(catchup)
@@ -220,19 +221,34 @@ func TestReplicaTraffic(t *testing.T) {
 				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
 				time.Sleep(time.Until(clock.target(due)))
 				clock.sent(time.Now())
+				// Raw mode retains the original immediate drop. The paced
+				// producer can hold one pending admission, never an extra worker.
+				select {
+				case sem <- struct{}{}:
+				default:
+					blocked++
+					if pacer == nil {
+						continue
+					}
+					budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+					select {
+					case sem <- struct{}{}:
+						cancel()
+					case <-budget.Done():
+						cancel()
+						samples[i].status = -3
+						continue
+					}
+				}
 				if pacer != nil {
 					budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
 					err := pacer.Wait(budget)
 					cancel()
 					if err != nil {
+						<-sem
 						samples[i].status = -3
 						continue
 					}
-				}
-				select {
-				case sem <- struct{}{}:
-				default:
-					continue
 				}
 				wg.Add(1)
 				go func() {
@@ -255,6 +271,7 @@ func TestReplicaTraffic(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+			t.Logf("phase=%d active_limit_hits=%d", phase, blocked)
 			latencies := make([]time.Duration, 0, count)
 			platforms := make([]time.Duration, 0, count)
 			fail := map[int]int{}
