@@ -2,6 +2,12 @@
 
 [产品总体技术规划](docs/EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](docs/EAC_02_详细软件设计_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md) · [源码核查](docs/EAC_04_开源源码核查与选型验证_V2.3.md)
 
+## P4.2 · 持续容量与生产验收
+
+[两轮 35 分钟压测结果与复测步骤](docs/P4.2-capacity.md) · [分段计时](docs/P4.2-timings.txt) · [隔离测试入口](tests/production/sustained.sh)
+
+两轮平台稳态 p95 均低于 100 ms，仍有未发出请求和 HTTP 429。当前维持 RC。准备候选镜像后，使用 `make sustained-test` 运行独立压测。
+
 ## P4.1 · V1.0 发布整改
 
 [安全复扫、容量实测与剩余发布条件](docs/P4.1-release.md) · [候选镜像构建](deploy/production/infra) · [隔离联调](tests/production/candidates.sh)

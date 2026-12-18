@@ -1,0 +1,39 @@
+d0e60ad
+    capacity_test.go:228: phase=0 requests=90000 elapsed=5m0.096987901s p95=83.891188ms p99=147.999815ms errors=map[0:57 429:6]
+    capacity_test.go:231: platform p95=38.229497ms p99=94.534467ms
+    timing_test.go:107: pool p95=5.274011ms p99=30.879498ms max=158.275219ms
+    timing_test.go:107: postgres p95=18.797424ms p99=40.065686ms max=316.46116ms
+    timing_test.go:107: redis p95=3.8022ms p99=10.372434ms max=279.535893ms
+    timing_test.go:107: issuer p95=6.501692ms p99=21.038541ms max=231.797557ms
+    timing_test.go:107: backend p95=25.285008ms p99=43.96414ms max=311.559754ms
+    timing_test.go:107: launch p95=3.052765ms p99=40.649462ms max=303.804194ms
+    capacity_test.go:228: phase=1 requests=540000 elapsed=30m0.436141716s p95=101.297424ms p99=243.337227ms errors=map[0:791 429:154]
+    capacity_test.go:231: platform p95=49.151725ms p99=172.493393ms
+    timing_test.go:107: pool p95=9.018442ms p99=94.3554ms max=880.864736ms
+    timing_test.go:107: postgres p95=21.442097ms p99=46.042069ms max=460.356253ms
+    timing_test.go:107: redis p95=4.454867ms p99=12.594288ms max=249.575131ms
+    timing_test.go:107: issuer p95=9.364604ms p99=35.046847ms max=482.604887ms
+    timing_test.go:107: backend p95=27.307378ms p99=56.126721ms max=534.340342ms
+    timing_test.go:107: launch p95=4.030561ms p99=44.736622ms max=357.45337ms
+    capacity_test.go:252: verified 628992 successful reads with paired audit events
+--- FAIL: TestReplicaTraffic (2108.14s)
+
+d2815c0
+    capacity_test.go:239: phase=0 requests=90000 elapsed=5m0.070970901s p95=227.60083ms p99=327.089228ms errors=map[]
+    capacity_test.go:242: platform p95=35.427095ms p99=87.994092ms
+    timing_test.go:107: pool p95=58.879µs p99=2.465569ms max=337.9604ms
+    timing_test.go:107: postgres p95=23.071968ms p99=55.746301ms max=426.153208ms
+    timing_test.go:107: redis p95=3.877395ms p99=10.482551ms max=128.49129ms
+    timing_test.go:107: issuer p95=5.568282ms p99=19.935928ms max=287.777118ms
+    timing_test.go:107: backend p95=24.945733ms p99=40.510954ms max=164.262123ms
+    timing_test.go:107: launch p95=184.040293ms p99=274.881901ms max=332.734315ms
+    capacity_test.go:239: phase=1 requests=540000 elapsed=30m0.914992086s p95=297.939718ms p99=558.718022ms errors=map[0:657 429:32]
+    capacity_test.go:242: platform p95=32.097916ms p99=101.628177ms
+    timing_test.go:107: pool p95=64.128µs p99=4.717914ms max=1.285661274s
+    timing_test.go:107: postgres p95=19.67227ms p99=57.841075ms max=606.027428ms
+    timing_test.go:107: redis p95=3.723587ms p99=10.87505ms max=267.251037ms
+    timing_test.go:107: issuer p95=5.637225ms p99=20.09556ms max=347.63153ms
+    timing_test.go:107: backend p95=25.256309ms p99=42.288015ms max=313.704507ms
+    timing_test.go:107: launch p95=238.353755ms p99=484.20851ms max=840.767231ms
+    capacity_test.go:263: verified 629311 successful reads with paired audit events
+--- FAIL: TestReplicaTraffic (2109.41s)
