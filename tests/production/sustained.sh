@@ -14,8 +14,17 @@ root=$(mktemp -d)
 id=eac-load-$(openssl rand -hex 6)
 cleanup(){
     docker stop -t 8 "$id-load" "$id-cache" "$id-db" >/dev/null 2>&1 || true
-    docker volume rm "$id" >/dev/null 2>&1 || true
-    docker network rm "$id" >/dev/null 2>&1 || true
+    # Auto-removal can still hold volume references after docker stop returns.
+    for kind in volume network; do
+        for attempt in $(seq 1 15); do
+            docker "$kind" inspect "$id" >/dev/null 2>&1 || break
+            docker "$kind" rm "$id" >/dev/null 2>&1 && break
+            sleep 1
+        done
+        if docker "$kind" inspect "$id" >/dev/null 2>&1; then
+            echo "Cleanup pending: $kind $id" >&2
+        fi
+    done
     rm -rf -- "$root"
 }
 trap cleanup EXIT
