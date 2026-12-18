@@ -36,15 +36,16 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
-	PolicyID string
-	Policies map[string]PolicyVersion
-	Version  int
-	Systems  map[string]System
-	Devices  map[string]Device
-	Releases map[string]Release
-	Active   map[string]string
-	Grants   map[string]Subscription
-	Blocked  map[string]bool
+	evaluator PolicyEvaluator
+	PolicyID  string
+	Policies  map[string]PolicyVersion
+	Version   int
+	Systems   map[string]System
+	Devices   map[string]Device
+	Releases  map[string]Release
+	Active    map[string]string
+	Grants    map[string]Subscription
+	Blocked   map[string]bool
 }
 type Command struct {
 	Policy                                           Policy
@@ -57,6 +58,8 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	Evaluator                                       PolicyEvaluator
+	Transport                                       Connector
 	OAuth                                           OAuthProfile
 	providerTransport                               http.RoundTripper
 	StorageKey                                      string
@@ -127,6 +130,7 @@ func (s State) permit(id, key, action, delegate string, now int64) (Release, str
 }
 func (a *App) state(ctx context.Context) (s State, e error) {
 	e = a.DB.QueryRow(ctx, "SELECT data FROM control WHERE id=1").Scan(&s)
+	s.evaluator = a.Evaluator
 	return
 }
 func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
@@ -151,10 +155,12 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 	if _, e = tx.Exec(ctx, "UPDATE control SET data=$1 WHERE id=1", s); e != nil {
 		return nil, unavailable
 	}
-	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"]}); e != nil || tx.Commit(ctx) != nil {
+	var seq int64
+	if e = tx.QueryRow(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4) RETURNING seq", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"]}).Scan(&seq); e != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable
 	}
 	result["version"] = s.Version
+	result["auditId"] = seq
 	return result, nil
 }
 

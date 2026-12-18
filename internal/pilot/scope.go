@@ -8,7 +8,11 @@ func (a *App) scope(u Actor) string {
 	if u.Role == "enroll" {
 		return ""
 	}
-	_, scope, _ := strings.Cut(a.Users[u.ID], "@")
+	mapping := a.Users[u.ID]
+	if qualified, ok := a.Users[a.Issuer+"#"+u.ID]; ok {
+		mapping = qualified
+	}
+	_, scope, _ := strings.Cut(mapping, "@")
 	return scope
 }
 func (a *App) allowed(s *State, u Actor, c Command) bool {

@@ -104,11 +104,13 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	return a.change(r.Context(), u, Command{Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest(in.Document)})
 }
 
-type connector interface {
-	execute(*http.Request) (*http.Response, error)
+// Connector executes an already mapped, approved request in a trusted transport.
+type Connector interface {
+	Execute(*http.Request) (*http.Response, error)
 }
 
-func (b *Backend) execute(req *http.Request) (*http.Response, error) { return b.client.Do(req) }
+// Execute uses the fixed DNS and redirect policy.
+func (b *Backend) Execute(req *http.Request) (*http.Response, error) { return b.client.Do(req) }
 
 // Sandbox has no endpoint or credential fields and never constructs an HTTP request.
 func sandbox(body []byte) (M, error) {

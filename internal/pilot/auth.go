@@ -103,7 +103,7 @@ func (a *App) actor(r *http.Request) (Actor, error) {
 		return Actor{}, unauthorized
 	}
 	sub, e := a.Cache.Get(r.Context(), "session:"+iam.Hash(a.Issuer)+":"+iam.Hash(c.Value)).Result()
-	role, scope, scoped := strings.Cut(a.Users[sub], "@")
+	role, scope, scoped := strings.Cut(a.role(sub), "@")
 	if scoped && (!valid(scope) || role == "auditor") {
 		return Actor{}, unauthorized
 	}
@@ -156,7 +156,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	jwt, _ := token.Extra("id_token").(string)
 	t, e := a.auth.login.Verify(ctx, jwt)
-	if e != nil || t.Nonce != nonce || a.Users[t.Subject] == "" {
+	if e != nil || t.Nonce != nonce || a.role(t.Subject) == "" {
 		fail(w, denied)
 		return
 	}
@@ -168,4 +168,17 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.cookie(w, "session", sid, int(ttl.Seconds()))
 	http.Redirect(w, r, "/", 303)
+}
+
+func (a *App) role(sub string) string {
+	if sub == "" {
+		return ""
+	}
+	if role, ok := a.Users[a.Issuer+"#"+sub]; ok {
+		return role
+	}
+	if a.Issuer == "http://127.0.0.1:19000" && a.Backend.Environment == "test" {
+		return a.Users[sub]
+	}
+	return ""
 }

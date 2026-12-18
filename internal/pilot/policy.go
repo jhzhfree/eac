@@ -38,10 +38,22 @@ func (v Policy) allows(d Device, r Release, g Grant, x System) bool {
 }
 func (s State) policyAllows(d Device, r Release, g Grant) bool {
 	if s.PolicyID == "" {
-		return r.Operation != "submit"
+		return s.evaluator == nil && r.Operation != "submit"
 	}
 	v, ok := s.Policies[s.PolicyID]
-	return ok && digest(v.Rule) == s.PolicyID && v.Approved && v.Rule.allows(d, r, g, s.Systems[r.System])
+	if !ok || digest(v.Rule) != s.PolicyID || !v.Approved || !v.Rule.allows(d, r, g, s.Systems[r.System]) {
+		return false
+	}
+	if s.evaluator == nil {
+		return true
+	}
+	allowed, e := s.evaluator.Evaluate(v.Rule, d.Organization, r.Manifest, g, s.Systems[r.System])
+	return e == nil && allowed
+}
+
+// PolicyEvaluator is a synchronous, local restriction plugin. It receives no credentials.
+type PolicyEvaluator interface {
+	Evaluate(policy Policy, organization string, release Manifest, grant Grant, system System) (bool, error)
 }
 
 type PolicyVersion struct {

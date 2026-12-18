@@ -110,8 +110,11 @@ func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]t
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", id)
 	}
-	var transport connector = a.Backend
-	resp, e := transport.execute(req)
+	transport := a.Transport
+	if transport == nil {
+		transport = a.Backend
+	}
+	resp, e := transport.Execute(req)
 	if e != nil {
 		return nil, downstream
 	}

@@ -38,3 +38,17 @@ func TestPolicyRevision(t *testing.T) {
 		}
 	}
 }
+
+type unavailablePDP struct{}
+
+func (unavailablePDP) Evaluate(Policy, string, Manifest, Grant, System) (bool, error) {
+	return true, unavailable
+}
+func TestDecisionFailure(t *testing.T) {
+	p := Policy{Environment: "test", MaxRisk: "R2"}
+	id := digest(p)
+	s := State{Systems: map[string]System{"it": {Environment: "test"}}, Policies: map[string]PolicyVersion{id: {Rule: p, Approved: true}}, PolicyID: id, evaluator: unavailablePDP{}}
+	if s.policyAllows(Device{}, Release{Manifest: Manifest{System: "it", Operation: "list"}}, Grant{}) {
+		t.Fatal("unavailable PDP granted access")
+	}
+}

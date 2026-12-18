@@ -202,9 +202,14 @@ function command(Action: string, ID = "", fields: object = {}) {
       Reason: reason.value,
       Version: s.value?.Version,
       ...fields,
-    })) as { invitation?: string; value?: string; version: number };
+    })) as {
+      invitation?: string;
+      value?: string;
+      version: number;
+      auditId: number;
+    };
     secret.value = out.invitation ?? out.value ?? "";
-    note.value = t("已保存") + " · " + t("审计编号") + " " + out.version;
+    note.value = t("已保存") + " · " + t("审计编号") + " " + out.auditId;
     await load();
   });
 }
