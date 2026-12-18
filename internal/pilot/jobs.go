@@ -30,11 +30,11 @@ type envelope struct {
 	Release, Grant, Policy, Account, Project, Tool, Owner, Applicant, System string
 }
 
-func (a *App) box() (cipher.AEAD, error) {
-	if len(a.StorageKey) < 32 {
+func box(secret string) (cipher.AEAD, error) {
+	if len(secret) < 32 {
 		return nil, unavailable
 	}
-	key := sha256.Sum256([]byte(a.StorageKey))
+	key := sha256.Sum256([]byte(secret))
 	b, e := aes.NewCipher(key[:])
 	if e != nil {
 		return nil, e
@@ -42,7 +42,7 @@ func (a *App) box() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(b)
 }
 func (a *App) seal(id string, v any) ([]byte, error) {
-	b, e := a.box()
+	b, e := box(a.StorageKey)
 	if e != nil {
 		return nil, e
 	}
@@ -53,11 +53,16 @@ func (a *App) seal(id string, v any) ([]byte, error) {
 	return b.Seal(nil, nil, raw, []byte(id)), nil
 }
 func (a *App) open(id string, blob []byte, v any) error {
-	b, e := a.box()
+	b, e := box(a.StorageKey)
 	if e != nil {
 		return unavailable
 	}
 	raw, e := b.Open(nil, nil, blob, []byte(id))
+	if e != nil && a.PreviousKey != "" {
+		if old, err := box(a.PreviousKey); err == nil {
+			raw, e = old.Open(nil, nil, blob, []byte(id))
+		}
+	}
 	if e != nil || json.Unmarshal(raw, v) != nil {
 		return unavailable
 	}
@@ -209,6 +214,14 @@ func (a *App) RunJobs(ctx context.Context) {
 	}
 }
 func (a *App) work(ctx context.Context) {
+	if !a.available(ctx) {
+		return
+	}
+	if _, e := a.DB.Exec(ctx, `WITH lost AS (
+ UPDATE calls SET status='UNKNOWN' WHERE status='RUNNING' AND started<now()-interval '45 seconds' RETURNING id,instance,tool,revision
+ ) INSERT INTO events(actor,action,target,detail) SELECT instance,'dispatch.expired',id,jsonb_build_object('key',tool,'revision',revision,'status','UNKNOWN') FROM lost`); e != nil {
+		return
+	}
 	if _, e := a.DB.Exec(ctx, `UPDATE calls SET status=case when status='DISPATCHING' then 'UNKNOWN' else 'EXPIRED' end
  WHERE (status='DISPATCHING' AND due<now()) OR (status IN ('PENDING_APPROVAL','QUEUED','LEASED') AND expires<=now());
  UPDATE calls SET result_data=NULL WHERE result_data IS NOT NULL AND result_until<now();

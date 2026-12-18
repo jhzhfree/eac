@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/pilot"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"github.com/jhzhfree/eac/internal/zone"
 	"github.com/redis/go-redis/v9"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,18 +30,39 @@ func env(k string) string {
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	db, e := pgxpool.New(ctx, env("DATABASE_URL"))
+	strict := os.Getenv("ENVIRONMENT") != "test"
+	dsn := env("DATABASE_URL")
+	if strict {
+		url, err := url.Parse(dsn)
+		if err != nil || url.Query().Get("sslmode") != "verify-full" || url.Query().Get("target_session_attrs") != "read-write" {
+			log.Fatal("verified writable database required")
+		}
+	}
+	db, e := pgxpool.New(ctx, dsn)
 	if e != nil {
 		log.Fatal("bad database URL")
 	}
 	defer db.Close()
-	if _, e = db.Exec(ctx, pilot.Schema+";"+pilot.StandardSchema); e != nil {
-		log.Fatal("control schema")
+	mode := "serve"
+	if len(os.Args) > 1 {
+		mode = os.Args[1]
 	}
-	if _, e = db.Exec(ctx, "UPDATE calls SET status='UNKNOWN' WHERE status='RUNNING'"); e != nil {
-		log.Fatal("call recovery")
+	if mode == "migrate" || !strict && mode == "serve" {
+		if pilot.Migrate(ctx, db) != nil {
+			log.Fatal("schema migration failed")
+		}
+		if mode == "migrate" {
+			return
+		}
 	}
-	cache := redis.NewClient(&redis.Options{Addr: env("CACHE_ADDR"), Password: env("CACHE_PASSWORD")})
+	if mode != "serve" && mode != "rekey" {
+		log.Fatal("unknown command")
+	}
+	options := &redis.Options{Addr: env("CACHE_ADDR"), Password: env("CACHE_PASSWORD")}
+	if strict {
+		options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	cache := redis.NewClient(options)
 	defer cache.Close()
 	b := &pilot.Backend{Endpoint: env("BACKEND"), Environment: env("ENVIRONMENT"), Network: env("NETWORK"), Zone: env("ZONE"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
 	if b.Init() != nil {
@@ -56,6 +83,32 @@ func main() {
 			log.Fatal("unregistered account")
 		}
 	}
+	a.Strict = strict
+	a.PreviousKey = os.Getenv("PREVIOUS_STORAGE_KEY")
+	if len(a.StorageKey) < 32 || a.PreviousKey != "" && len(a.PreviousKey) < 32 {
+		log.Fatal("invalid storage keys")
+	}
+	if mode == "rekey" {
+		cursor := ""
+		for {
+			page, done := context.WithTimeout(context.Background(), 30*time.Second)
+			next, err := a.Rekey(page, cursor)
+			done()
+			if err != nil {
+				log.Fatal("key migration stopped")
+			}
+			if next == "" {
+				return
+			}
+			cursor = next
+		}
+	}
+	if strict {
+		a.Epoch, e = pilot.RuntimeEpoch(ctx, db)
+		if e != nil {
+			log.Fatal("database role or recovery gate")
+		}
+	}
 	if b.Environment == "test" && a.Origin == "http://127.0.0.1:19090" {
 		for _, role := range []string{"author", "operator", "reviewer", "auditor", "user"} {
 			secret := env("PILOT_" + strings.ToUpper(role))
@@ -71,6 +124,7 @@ func main() {
 			}
 		}
 	}
+	var worker *http.Server
 	if dir := os.Getenv("WORKER_DIR"); dir != "" {
 		hub, err := zone.LoadHub(dir)
 		if err != nil {
@@ -87,10 +141,45 @@ func main() {
 		srv := ticket.Server(hub)
 		srv.Addr = ":8443"
 		srv.TLSConfig = cfg
-		go func() { log.Fatal(srv.ListenAndServeTLS("", "")) }()
+		worker = srv
 	}
-	ctxWorker, stop := context.WithCancel(context.Background())
+	shutdown, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	go a.RunJobs(ctxWorker)
-	log.Fatal(ticket.Server(a.Handler("/web")).ListenAndServe())
+	ctxWorker, cancelWorker := context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() { defer close(exited); a.RunJobs(ctxWorker) }()
+	public := ticket.Server(a.Handler("/web"))
+	failure := make(chan error, 2)
+	if worker != nil {
+		go func() { failure <- worker.ListenAndServeTLS("", "") }()
+	}
+	go func() {
+		if strict {
+			public.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+			failure <- public.ListenAndServeTLS(env("TLS_CERT"), env("TLS_KEY"))
+		} else {
+			failure <- public.ListenAndServe()
+		}
+	}()
+	select {
+	case <-shutdown.Done():
+	case err := <-failure:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal("listener unavailable")
+		}
+	}
+	drain, finish := context.WithTimeout(context.Background(), 25*time.Second)
+	defer finish()
+	cancelWorker()
+	if public.Shutdown(drain) != nil {
+		log.Print("request drain timeout")
+	}
+	if worker != nil {
+		_ = worker.Shutdown(drain)
+	}
+	select {
+	case <-exited:
+	case <-drain.Done():
+		log.Print("worker drain timeout")
+	}
 }

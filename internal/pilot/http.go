@@ -49,8 +49,9 @@ func (a *App) Handler(static string) http.Handler {
 	mux.HandleFunc("GET /auth/login", a.login)
 	mux.HandleFunc("GET /auth/callback", a.login)
 	mux.HandleFunc("POST /auth/logout", a.login)
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) { write(w, 200, M{"live": true}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if a.DB.Ping(r.Context()) != nil || a.Cache.Ping(r.Context()).Err() != nil {
+		if !a.available(r.Context()) || a.DB.Ping(r.Context()) != nil || a.Cache.Ping(r.Context()).Err() != nil {
 			fail(w, unavailable)
 			return
 		}
@@ -84,6 +85,10 @@ func (a *App) Handler(static string) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 32768)
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
+		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" && !a.available(ctx) {
+			fail(w, unavailable)
+			return
+		}
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -327,6 +332,16 @@ func schema(op string) M {
 }
 func (a *App) catalog(s State, p Identity, service string, q map[string][]string) []M {
 	items := []M{}
+	s.grantIndex = map[string]map[string]Subscription{}
+	for k, g := range s.Grants {
+		if g.Instance != p.ID {
+			continue
+		}
+		if s.grantIndex[g.Release] == nil {
+			s.grantIndex[g.Release] = map[string]Subscription{}
+		}
+		s.grantIndex[g.Release][k] = g
+	}
 	for key := range s.Active {
 		r, _, _, ok := s.permit(p.ID, key, "discover", p.Delegate, time.Now().Unix())
 		if !ok || r.Service != service || !a.current(&s, r) {
@@ -369,7 +384,22 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	switch r.Pattern {
 	case "GET /v1/catalog/{service}":
 		w.Header().Set("X-EAC-Version", strconv.Itoa(s.Version))
-		write(w, 200, a.catalog(s, p, service, r.URL.Query()))
+		rows := a.catalog(s, p, service, r.URL.Query())
+		q := r.URL.Query()
+		if q.Has("limit") || q.Has("page") {
+			limit, e := strconv.Atoi(q.Get("limit"))
+			page := 0
+			if e == nil && q.Has("page") {
+				page, e = strconv.Atoi(q.Get("page"))
+			}
+			if e != nil || limit < 1 || limit > 200 || page < 0 || page > 100000 {
+				fail(w, invalid)
+				return
+			}
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(rows)))
+			rows = rows[min(page*limit, len(rows)):min((page+1)*limit, len(rows))]
+		}
+		write(w, 200, rows)
 		return
 	case "GET /v1/results/{id}":
 		id := r.PathValue("id")
@@ -446,7 +476,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
 			version = init.ProtocolVersion
 		}
-		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.3.0"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.0.0-rc"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
 	case "ping":
 		reply["result"] = M{}
 	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":

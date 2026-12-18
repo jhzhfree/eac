@@ -1,0 +1,100 @@
+package pilot
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"io"
+	"net/http"
+	"time"
+)
+
+// ProductionSchema separates the recovery gate from versioned business settings.
+const ProductionSchema = `CREATE TABLE IF NOT EXISTS eac_guard(
+ id integer PRIMARY KEY CHECK(id=1), ready boolean NOT NULL DEFAULT false,
+ epoch text NOT NULL DEFAULT gen_random_uuid()::text, schema_version integer NOT NULL DEFAULT 1);
+ INSERT INTO eac_guard(id) VALUES(1) ON CONFLICT DO NOTHING;
+ CREATE INDEX IF NOT EXISTS eac_stale_calls ON calls(started) WHERE status='RUNNING';
+ CREATE INDEX IF NOT EXISTS eac_trace ON events(target,seq);
+ CREATE INDEX IF NOT EXISTS eac_result_expiry ON calls(result_until) WHERE result_data IS NOT NULL;`
+
+// Migrate serializes additive DDL. Production operators open the gate separately.
+func Migrate(ctx context.Context, db *pgxpool.Pool) error {
+	tx, e := db.Begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback(ctx)
+	if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(71475311);"+Schema+";"+StandardSchema+";"+ProductionSchema); e != nil {
+		return e
+	}
+	return tx.Commit(ctx)
+}
+
+// RuntimeEpoch rejects privileged identities and read-only failover endpoints.
+func RuntimeEpoch(ctx context.Context, db *pgxpool.Pool) (string, error) {
+	var epoch string
+	e := db.QueryRow(ctx, `SELECT epoch FROM eac_guard WHERE id=1 AND ready AND schema_version=1 AND NOT pg_is_in_recovery()
+ AND current_setting('transaction_read_only')='off'
+ AND NOT has_table_privilege('events','UPDATE,DELETE,TRUNCATE')
+ AND NOT has_table_privilege('eac_guard','UPDATE,DELETE,TRUNCATE,INSERT')
+ AND has_table_privilege('events','INSERT')`).Scan(&epoch)
+	return epoch, e
+}
+func (a *App) openGate(ctx context.Context) bool {
+	if !a.Strict {
+		return true
+	}
+	var ok bool
+	return a.Epoch != "" && a.DB.QueryRow(ctx, "SELECT ready AND epoch=$1 AND schema_version=1 AND NOT pg_is_in_recovery() FROM eac_guard WHERE id=1", a.Epoch).Scan(&ok) == nil && ok
+}
+
+var keyClient = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func (a *App) online(ctx context.Context) bool {
+	if !a.Strict {
+		return true
+	}
+	req, e := http.NewRequestWithContext(ctx, "GET", a.IDP+"/.well-known/jwks", nil)
+	if e != nil {
+		return false
+	}
+	resp, e := keyClient.Do(req)
+	if e != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	var keys struct{ Keys []struct{ Kty, N, E string } }
+	if e != nil || resp.StatusCode != 200 || len(raw) > 65536 || json.Unmarshal(raw, &keys) != nil {
+		return false
+	}
+	for _, k := range keys.Keys {
+		if k.Kty == "RSA" && k.N != "" && k.E != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Production verification cannot continue using an issuer key removed after a compromise.
+func (a *App) verifier(ctx context.Context, client string, cached *oidc.IDTokenVerifier) *oidc.IDTokenVerifier {
+	if !a.Strict {
+		return cached
+	}
+	keys := oidc.NewRemoteKeySet(oidc.ClientContext(ctx, keyClient), a.IDP+"/.well-known/jwks")
+	return oidc.NewVerifier(a.Issuer, keys, &oidc.Config{ClientID: client, SupportedSigningAlgs: []string{"RS256"}})
+}
+func (a *App) available(ctx context.Context) bool {
+	if !a.openGate(ctx) {
+		return false
+	}
+	if a.online(ctx) {
+		return true
+	}
+	if ok, e := a.Cache.SetNX(ctx, "idp-down:"+a.Epoch, "1", time.Minute).Result(); e == nil && ok {
+		_ = a.event(ctx, "gateway", "identity.unavailable", "issuer", M{})
+	}
+	return false
+}

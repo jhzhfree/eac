@@ -89,7 +89,7 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 		return Result{}, unavailable
 	}
 	defer tx.Rollback(final)
-	if _, err = tx.Exec(final, "UPDATE calls SET status=$1,receipt=$2 WHERE id=$3", out.Status, out.Receipt, id); err != nil {
+	if tag, err := tx.Exec(final, "UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='RUNNING'", out.Status, out.Receipt, id); err != nil || tag.RowsAffected() != 1 {
 		return Result{}, unavailable
 	}
 	if _, err = tx.Exec(final, "INSERT INTO events(actor,action,target,detail) VALUES($1,'result',$2,$3)", p.ID, id, info); err != nil || tx.Commit(final) != nil {
@@ -104,6 +104,9 @@ func emptyRandom(k string) string {
 	return k
 }
 func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result, fence int64, policy string) error {
+	if !a.available(ctx) {
+		return unavailable
+	}
 	if n, err := a.Cache.Get(ctx, "failures").Int(); err == nil && n >= 5 {
 		return unavailable
 	}

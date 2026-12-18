@@ -41,17 +41,18 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
-	evaluator PolicyEvaluator
-	PolicyID  string
-	Policies  map[string]PolicyVersion
-	Version   int
-	Systems   map[string]System
-	Devices   map[string]Device
-	Releases  map[string]Release
-	Canaries  map[string]map[string]string `json:"canaries,omitempty"`
-	Active    map[string]string
-	Grants    map[string]Subscription
-	Blocked   map[string]bool
+	grantIndex map[string]map[string]Subscription
+	evaluator  PolicyEvaluator
+	PolicyID   string
+	Policies   map[string]PolicyVersion
+	Version    int
+	Systems    map[string]System
+	Devices    map[string]Device
+	Releases   map[string]Release
+	Canaries   map[string]map[string]string `json:"canaries,omitempty"`
+	Active     map[string]string
+	Grants     map[string]Subscription
+	Blocked    map[string]bool
 }
 type Command struct {
 	Policy                                           Policy
@@ -64,6 +65,8 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	Strict                                          bool
+	Epoch, PreviousKey                              string
 	Hub                                             *zone.Hub
 	sources                                         map[string]*Source
 	Evaluator                                       PolicyEvaluator
@@ -125,7 +128,11 @@ func (s State) permit(id, key, action, delegate string, now int64) (Release, str
 		return Release{}, "", Grant{}, false
 	}
 	found := ""
-	for k, v := range s.Grants {
+	grants := s.Grants
+	if s.grantIndex != nil {
+		grants = s.grantIndex[r.ID]
+	}
+	for k, v := range grants {
 		if v.Status != "approved" || v.Instance != id || v.Release != r.ID || v.Expires <= now || v.Delegate != delegate || v.Action != "both" && v.Action != action {
 			continue
 		}

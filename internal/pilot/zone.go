@@ -72,7 +72,7 @@ func (a *App) routed(ctx context.Context, s State, r Release, account, who, op, 
 	}
 	t := zone.Task{Binding: b, ID: id, Revision: r.ID, Account: account, Project: a.Accounts[account].Project, Who: who, Operation: op, Title: in.Title, Page: in.Page}
 	items, e := a.Hub.Execute(ctx, t, func(c context.Context) bool {
-		return check(c) && a.event(c, "worker", "worker.claim", id, M{"zone": b.Zone, "tenant": b.Tenant, "revision": r.ID, "operation": op}) == nil
+		return a.available(c) && check(c) && a.event(c, "worker", "worker.claim", id, M{"zone": b.Zone, "tenant": b.Tenant, "revision": r.ID, "operation": op}) == nil
 	})
 	if e == zone.ErrOffline {
 		a.event(ctx, "worker", "worker.offline", id, M{"zone": b.Zone, "revision": r.ID})

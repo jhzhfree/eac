@@ -50,6 +50,7 @@ func (a *App) alerts(ctx context.Context) (json.RawMessage, error) {
  'unknown',(SELECT count(*) FROM calls WHERE status='UNKNOWN'),
  'backlog',(SELECT count(*) FROM calls WHERE status IN ('QUEUED','LEASED') AND started<now()-interval '30 seconds'),
  'pending',(SELECT count(*) FROM calls WHERE status='PENDING_APPROVAL'),
+ 'identityOutages',(SELECT count(*) FROM events WHERE at>now()-interval '5 minutes' AND action='identity.unavailable'),
  'identityFailures',(SELECT count(*) FROM events WHERE at>now()-interval '5 minutes' AND detail->>'reason'='INVALID_CREDENTIAL'),
  'revocationDelay',(SELECT count(*) FROM eac_connection WHERE status='REVOCATION_PENDING' AND changed<now()-interval '5 seconds'),
  'auditDelay',(SELECT count(*) FROM calls c WHERE c.started>now()-interval '1 day' AND c.started<now()-interval '30 seconds' AND NOT EXISTS(SELECT 1 FROM events e WHERE e.target=c.id)),

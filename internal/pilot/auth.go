@@ -50,7 +50,7 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 	}
 	opaque := strings.HasPrefix(token, "eac_")
 	if !opaque {
-		t, e := a.auth.machine.Verify(ctx, token)
+		t, e := a.verifier(ctx, a.Audience, a.auth.machine).Verify(ctx, token)
 		if e != nil || t.Claims(&claims) != nil || a.Scope != "" && !strings.Contains(" "+claims.Scope+" ", " "+a.Scope+" ") {
 			return Identity{}, unauthorized
 		}
@@ -102,7 +102,7 @@ func (a *App) actor(r *http.Request) (Actor, error) {
 	if e != nil {
 		return Actor{}, unauthorized
 	}
-	sub, e := a.Cache.Get(r.Context(), "session:"+iam.Hash(a.Issuer)+":"+iam.Hash(c.Value)).Result()
+	sub, e := a.Cache.Get(r.Context(), "session:"+iam.Hash(a.Issuer+a.Epoch)+":"+iam.Hash(c.Value)).Result()
 	role, scope, scoped := strings.Cut(a.role(sub), "@")
 	if scoped && (!valid(scope) || role == "auditor") {
 		return Actor{}, unauthorized
@@ -119,7 +119,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.URL.Path == "/auth/logout" {
 		if c, e := r.Cookie("session"); e == nil {
-			a.Cache.Del(ctx, "session:"+iam.Hash(a.Issuer)+":"+iam.Hash(c.Value))
+			a.Cache.Del(ctx, "session:"+iam.Hash(a.Issuer+a.Epoch)+":"+iam.Hash(c.Value))
 		}
 		a.cookie(w, "session", "", -1)
 		w.WriteHeader(204)
@@ -129,7 +129,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		state := iam.ID()
 		v := oauth2.GenerateVerifier()
 		nonce := iam.ID()
-		if a.Cache.Set(ctx, "oidc:"+iam.Hash(a.Issuer)+":"+state, v+" "+nonce, 5*time.Minute).Err() != nil {
+		if a.Cache.Set(ctx, "oidc:"+iam.Hash(a.Issuer+a.Epoch)+":"+state, v+" "+nonce, 5*time.Minute).Err() != nil {
 			fail(w, unavailable)
 			return
 		}
@@ -142,7 +142,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, denied)
 		return
 	}
-	raw, e := a.Cache.GetDel(ctx, "oidc:"+iam.Hash(a.Issuer)+":"+flow.Value).Result()
+	raw, e := a.Cache.GetDel(ctx, "oidc:"+iam.Hash(a.Issuer+a.Epoch)+":"+flow.Value).Result()
 	v, nonce, ok := strings.Cut(raw, " ")
 	if e != nil || !ok {
 		fail(w, denied)
@@ -155,14 +155,14 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jwt, _ := token.Extra("id_token").(string)
-	t, e := a.auth.login.Verify(ctx, jwt)
+	t, e := a.verifier(ctx, "pilot-web", a.auth.login).Verify(ctx, jwt)
 	if e != nil || t.Nonce != nonce || a.role(t.Subject) == "" {
 		fail(w, denied)
 		return
 	}
 	ttl := min(time.Until(t.Expiry), time.Hour)
 	sid := iam.ID()
-	if ttl <= 0 || a.Cache.Set(ctx, "session:"+iam.Hash(a.Issuer)+":"+iam.Hash(sid), t.Subject, ttl).Err() != nil {
+	if ttl <= 0 || a.Cache.Set(ctx, "session:"+iam.Hash(a.Issuer+a.Epoch)+":"+iam.Hash(sid), t.Subject, ttl).Err() != nil {
 		fail(w, unavailable)
 		return
 	}
