@@ -64,6 +64,7 @@ const file = ref<File>(),
 const alertLabels: Record<string, string> = {
   pending: "待审核",
   identityFailures: "身份异常",
+  identityOutages: "身份服务中断",
   connectorFailures: "连接异常",
   backlog: "积压",
   unknown: "待对账",

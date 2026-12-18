@@ -141,6 +141,7 @@ const labels: Record<string, string> = {
   仅允许在线操作: "Online connection required",
   告警与待办: "Alerts and pending work",
   身份异常: "Authentication failures",
+  身份服务中断: "Identity service outages",
   连接异常: "Connector failures",
   积压: "Backlog",
   撤销延迟: "Revocation delay",

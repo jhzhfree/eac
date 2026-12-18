@@ -72,3 +72,23 @@ failover-test:
 capacity-test:
 	@test -n "$$EAC_TEST_DATABASE" && test -n "$$EAC_TEST_REDIS"
 	EAC_CAPACITY=1 go test -timeout 2h -count=1 -v -run '^TestReplicaTraffic$$' ./internal/pilot
+
+.PHONY: test e2e package production-check sign verify
+test: check
+e2e: enterprise-zone-test
+package:
+	sh deploy/production/build.sh
+production-check:
+	sh deploy/production/check.sh
+sign: production-check
+	sh deploy/production/sign.sh sign
+verify:
+	sh deploy/production/sign.sh verify
+
+.PHONY: cluster-test
+cluster-test:
+	sh tests/production/cluster.sh
+
+.PHONY: infrastructure-check
+infrastructure-check:
+	sh deploy/production/images.sh

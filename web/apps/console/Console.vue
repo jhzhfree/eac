@@ -376,7 +376,7 @@ onMounted(() => {
           {{ t(tab) }}
         </button>
       </nav>
-      <small>V0.3 · Enterprise</small>
+      <small>V1.0 · RC</small>
     </aside>
     <main class="workspace">
       <header>

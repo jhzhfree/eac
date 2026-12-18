@@ -1,0 +1,36 @@
+name: eac-production
+x-common: &runtime
+  image: ${EAC_IMAGE:?set a verified image reference}
+  pull_policy: never
+  user: "65534:65534"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 35s
+  environment:
+    ENVIRONMENT: production
+    TLS_CERT: /tls/server.crt
+    TLS_KEY: /tls/server.key
+    SSL_CERT_FILE: /tls/roots.pem
+  volumes:
+    - ${TLS_DIR:?mount server cert, key and roots}:/tls:ro
+services:
+  gateway:
+    <<: *runtime
+    env_file: ["${RUNTIME_ENV:?provide runtime settings}"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT_RANGE:-19441-19443}:8080"]
+    deploy:
+      replicas: 3
+      resources:
+        limits: {cpus: "4", memory: 8G}
+  migrate:
+    <<: *runtime
+    profiles: [ops]
+    command: ["migrate"]
+    env_file: ["${MIGRATION_ENV:?separate database owner settings}"]
+  rekey:
+    <<: *runtime
+    profiles: [ops]
+    command: ["rekey"]
+    env_file: ["${MIGRATION_ENV:?separate database owner settings}"]

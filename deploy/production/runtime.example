@@ -1,0 +1,17 @@
+# Replace all example settings in a secret file outside the checkout.
+DATABASE_URL=postgres://runtime:REPLACE@db-a.internal:5432,db-b.internal:5432/eac?sslmode=verify-full&sslrootcert=/tls/roots.pem&target_session_attrs=read-write&pool_max_conns=32
+CACHE_ADDR=cache.internal:6379
+CACHE_PASSWORD=REPLACE
+STORAGE_KEY=REPLACE
+WEB_SECRET=REPLACE
+ORIGIN=https://eac.internal
+ISSUER=https://identity.internal
+IDP_INTERNAL=https://identity.internal
+AUDIENCE=https://eac.internal/runtime
+REQUIRED_SCOPE=eac
+USER_ROLES='{}'
+BACKEND=https://tickets.internal
+NETWORK=192.0.2.0/24
+ZONE=desk
+ENABLE_WRITES=no
+ACCOUNTS='{}'
