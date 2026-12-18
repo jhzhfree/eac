@@ -1,0 +1,298 @@
+// Package pilot coordinates a single enterprise's reviewed ITSM profile.
+package pilot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/redis/go-redis/v9"
+	"strings"
+	"time"
+)
+
+type Actor struct{ ID, Role string }
+type System struct{ Code, Name, Owner, Category, Environment, Zone string }
+type Device struct {
+	Agent, App, Platform, Organization, Owner, Client, Subject string
+	Credential                                                 iam.Credential
+}
+type Manifest struct{ System, Service, Tool, Description, Operation, Tag string }
+type Release struct {
+	Manifest
+	ID, Author, Status string
+}
+type Grant struct {
+	Instance, Release, Account, Delegate, Action string
+	Expires                                      int64
+	Deny                                         bool
+}
+type Subscription struct {
+	Grant
+	Author, Status string
+}
+type State struct {
+	Version  int
+	Systems  map[string]System
+	Devices  map[string]Device
+	Releases map[string]Release
+	Active   map[string]string
+	Grants   map[string]Subscription
+	Blocked  map[string]bool
+}
+type Command struct {
+	Action, ID, Reason, PublicKey, Proof, Invitation string
+	Version                                          int
+	System                                           System
+	Device                                           Device
+	Manifest                                         Manifest
+	Grant                                            Grant
+}
+type App struct {
+	slots                                           slots
+	DB                                              *pgxpool.Pool
+	Cache                                           *redis.Client
+	Accounts                                        map[string]ticket.Account
+	Operators                                       map[string]Actor
+	Users                                           map[string]string
+	Issuer, Origin, WebSecret, IDP, Audience, Scope string
+	Backend                                         *Backend
+}
+
+const Schema = `CREATE TABLE IF NOT EXISTS control(id integer PRIMARY KEY CHECK(id=1),data jsonb NOT NULL);
+INSERT INTO control VALUES(1,'{"Systems":{},"Devices":{},"Releases":{},"Active":{},"Grants":{},"Blocked":{}}') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS events(seq bigserial PRIMARY KEY,at timestamptz default now(),actor text,action text,target text,detail jsonb);
+CREATE TABLE IF NOT EXISTS calls(id text PRIMARY KEY,started timestamptz default now(),instance text,tool text,revision text,grant_id text,request_key text,digest text,status text,receipt bigint,unique(instance,tool,request_key));`
+
+type M = map[string]any
+
+func digest(v any) string { b, _ := json.Marshal(v); return iam.Hash(string(b)) }
+
+var invalid = errors.New("INVALID_ARGUMENT")
+var denied = errors.New("ACCESS_DENIED")
+var conflict = errors.New("VERSION_CONFLICT")
+var unavailable = errors.New("UNAVAILABLE")
+var unauthorized = errors.New("INVALID_CREDENTIAL")
+var limited = errors.New("QUOTA_EXCEEDED")
+
+func valid(ss ...string) bool {
+	for _, s := range ss {
+		if !ticket.Code.MatchString(s) {
+			return false
+		}
+	}
+	return true
+}
+func (m Manifest) key() string { return m.Service + "/" + m.Tool }
+func (d Device) ready() bool {
+	return d.Credential.PublicKey != "" && d.Credential.Challenge == "" && d.Credential.KeyHash != ""
+}
+func (s State) live(r Release) bool {
+	return r.Status == "approved" && s.Active[r.key()] == r.ID && !s.Blocked["system/"+r.System] && !s.Blocked["service/"+r.Service] && !s.Blocked["tool/"+r.key()]
+}
+func (s State) permit(id, key, action, delegate string, now int64) (Release, string, Grant, bool) {
+	r := s.Releases[s.Active[key]]
+	if !s.Devices[id].ready() || s.Blocked["device/"+id] || !s.live(r) {
+		return Release{}, "", Grant{}, false
+	}
+	found := ""
+	for k, v := range s.Grants {
+		if v.Status != "approved" || v.Instance != id || v.Release != r.ID || v.Expires <= now || v.Delegate != delegate || v.Action != "both" && v.Action != action {
+			continue
+		}
+		if v.Deny {
+			return Release{}, "", Grant{}, false
+		}
+		if found != "" && s.Grants[found].Account != v.Account {
+			return Release{}, "", Grant{}, false
+		}
+		if found == "" || k < found {
+			found = k
+		}
+	}
+	return r, found, s.Grants[found].Grant, found != ""
+}
+func (a *App) state(ctx context.Context) (s State, e error) {
+	e = a.DB.QueryRow(ctx, "SELECT data FROM control WHERE id=1").Scan(&s)
+	return
+}
+func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
+	tx, e := a.DB.Begin(ctx)
+	if e != nil {
+		return nil, unavailable
+	}
+	defer tx.Rollback(ctx)
+	var s State
+	if tx.QueryRow(ctx, "SELECT data FROM control WHERE id=1 FOR UPDATE").Scan(&s) != nil {
+		return nil, unavailable
+	}
+	if actor.Role != "enroll" && s.Version != c.Version {
+		return nil, conflict
+	}
+	before := digest(s)
+	result, e := a.apply(&s, actor, c, time.Now())
+	if e != nil {
+		return nil, e
+	}
+	s.Version++
+	if _, e = tx.Exec(ctx, "UPDATE control SET data=$1 WHERE id=1", s); e != nil {
+		return nil, unavailable
+	}
+	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"]}); e != nil || tx.Commit(ctx) != nil {
+		return nil, unavailable
+	}
+	result["version"] = s.Version
+	return result, nil
+}
+
+var roles = map[string]string{
+	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator",
+	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
+	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
+}
+
+func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
+	if roles[c.Action] != u.Role || u.Role == "" {
+		return nil, denied
+	}
+	if len(c.Reason) > 160 || len(c.ID) > 160 || u.Role != "enroll" && strings.TrimSpace(c.Reason) == "" {
+		return nil, invalid
+	}
+	id := c.ID
+	d := s.Devices[id]
+	r := s.Releases[id]
+	g := s.Grants[id]
+	out := M{"id": id}
+	switch c.Action {
+	case "system":
+		x := c.System
+		if !valid(x.Code, x.Zone) || x.Name == "" || x.Owner == "" || x.Category == "" || x.Environment != a.Backend.Environment || x.Zone != a.Backend.Zone {
+			return nil, invalid
+		}
+		if _, ok := s.Systems[x.Code]; ok {
+			return nil, conflict
+		}
+		s.Systems[x.Code] = x
+		out["id"] = x.Code
+	case "candidate":
+		m := c.Manifest
+		if !valid(m.Service, m.Tool, m.System) || s.Systems[m.System].Code == "" || m.Description == "" || len(m.Description) > 240 || m.Operation != "list" && m.Operation != "create" || m.Operation == "create" && !a.Backend.Writes {
+			return nil, invalid
+		}
+		h := digest([]any{m, s.Systems[m.System], a.Backend.Fingerprint()})
+		if _, ok := s.Releases[h]; ok {
+			return nil, conflict
+		}
+		s.Releases[h] = Release{m, h, u.ID, "pending"}
+		out["id"] = h
+	case "approve", "reject":
+		if r.Status != "pending" || r.Author == u.ID {
+			return nil, denied
+		}
+		r.Status = c.Action + "d"
+		if c.Action == "reject" {
+			r.Status = "rejected"
+		}
+		s.Releases[id] = r
+	case "activate":
+		if r.Status != "approved" || !a.current(s, r) {
+			return nil, denied
+		}
+		s.Active[r.key()] = id
+	case "invite":
+		x := c.Device
+		if !valid(id, x.Agent, x.Platform, x.App, x.Organization) || x.Owner == "" || d.App != "" || (x.Client == "") != (x.Subject == "") {
+			return nil, invalid
+		}
+		for _, v := range s.Devices {
+			if x.Client != "" && x.Client == v.Client {
+				return nil, conflict
+			}
+		}
+		var invite string
+		x.Credential, invite = iam.Invite(now)
+		s.Devices[id] = x
+		out["invitation"] = invite
+	case "start", "finish", "rotate", "revokeKey":
+		if d.App == "" || s.Blocked["device/"+id] {
+			return nil, denied
+		}
+		var secret string
+		switch c.Action {
+		case "start":
+			secret = d.Credential.Start(c.Invitation, c.PublicKey, now)
+		case "finish":
+			secret = d.Credential.Finish(c.Proof, now)
+		case "rotate":
+			if !d.ready() {
+				return nil, denied
+			}
+			secret = d.Credential.Rotate(now)
+		case "revokeKey":
+			d.Credential.Expiry = 0
+			secret = "revoked"
+		}
+		if secret == "" {
+			return nil, denied
+		}
+		out["value"] = secret
+		s.Devices[id] = d
+	case "block", "unblock":
+		prefix, value, ok := strings.Cut(id, "/")
+		if !ok || value == "" || !map[string]bool{"device": true, "system": true, "service": true, "tool": true}[prefix] {
+			return nil, invalid
+		}
+		s.Blocked[id] = c.Action == "block"
+	case "delegate", "subscribe":
+		x := c.Grant
+		rel := s.Releases[x.Release]
+		account, ok := a.Accounts[x.Account]
+		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation == "create" && !account.Write {
+			return nil, invalid
+		}
+		if c.Action == "delegate" {
+			if rel.Operation != "list" || !valid(u.ID) || x.Deny {
+				return nil, denied
+			}
+			x.Delegate = u.ID
+		} else if x.Delegate != "" {
+			return nil, denied
+		}
+		sub := iam.ID()
+		s.Grants[sub] = Subscription{x, u.ID, "pending"}
+		out["id"] = sub
+	case "grant", "refuse", "revoke", "withdraw":
+		if g.Author == "" {
+			return nil, invalid
+		}
+		switch c.Action {
+		case "grant", "refuse":
+			if g.Status != "pending" || g.Author == u.ID {
+				return nil, denied
+			}
+			g.Status = "refused"
+			if c.Action == "grant" {
+				if !s.live(s.Releases[g.Release]) || g.Expires <= now.Unix() {
+					return nil, denied
+				}
+				g.Status = "approved"
+			}
+		case "withdraw":
+			if g.Delegate != u.ID {
+				return nil, denied
+			}
+			g.Status = "revoked"
+		case "revoke":
+			g.Status = "revoked"
+		}
+		s.Grants[id] = g
+	default:
+		return nil, invalid
+	}
+	return out, nil
+}
+func (a *App) current(s *State, r Release) bool {
+	return r.ID == digest([]any{r.Manifest, s.Systems[r.System], a.Backend.Fingerprint()})
+}

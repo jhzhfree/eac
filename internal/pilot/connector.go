@@ -1,0 +1,149 @@
+package pilot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/jhzhfree/eac/internal/ticket"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+type Backend struct {
+	Endpoint, Environment, Zone, Network string
+	Writes                               bool
+	client                               *http.Client
+}
+
+func (b *Backend) Fingerprint() string {
+	return digest([]any{"tickets-v1", b.Endpoint, b.Zone, b.Network, b.Environment, b.Writes})
+}
+func (b *Backend) Init() error {
+	u, e := url.Parse(b.Endpoint)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" && u.Port() != "443" && u.Port() != "8080" || u.Scheme != "https" && !(b.Endpoint == "http://tickets:8080" && b.Environment == "test") {
+		return invalid
+	}
+	_, network, e := net.ParseCIDR(b.Network)
+	if e != nil {
+		return invalid
+	}
+	b.client = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{
+		MaxConnsPerHost: 32, IdleConnTimeout: 20 * time.Second,
+		DialContext: func(ctx context.Context, proto, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil || host != u.Hostname() {
+				return nil, denied
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if network.Contains(ip.IP) && ip.IP.IsGlobalUnicast() {
+					d := net.Dialer{Timeout: 2 * time.Second}
+					return d.DialContext(ctx, proto, net.JoinHostPort(ip.IP.String(), port))
+				}
+			}
+			return nil, denied
+		}}}
+	return nil
+}
+
+var downstream = errors.New("DOWNSTREAM_FAILURE")
+var business = errors.New("BUSINESS_DENIED")
+
+type Input struct {
+	Title string `json:"title,omitempty"`
+	Key   string `json:"key,omitempty"`
+	Page  int    `json:"page,omitempty"`
+}
+
+func (in Input) check(op string) bool {
+	if op == "create" {
+		return ticket.ValidTitle(in.Title) && valid(in.Key) && in.Page == 0
+	}
+	return in.Key == "" && in.Title == "" && in.Page >= 0 && in.Page <= 5
+}
+func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]ticket.Item, error) {
+	acct, ok := a.Accounts[name]
+	if !ok || len(acct.Token) < 32 {
+		return nil, denied
+	}
+	path := "/tickets"
+	method := "GET"
+	var body []byte
+	switch op {
+	case "probe":
+		path = "/health"
+	case "create":
+		if !a.Backend.Writes || !acct.Write {
+			return nil, denied
+		}
+		method = "POST"
+		body, _ = json.Marshal(ticket.Item{Requester: who, Project: acct.Project, Title: in.Title})
+	case "list", "receipt":
+		path += "?" + url.Values{"project": {acct.Project}, "requester": {who}, "requestId": {id}}.Encode()
+	default:
+		return nil, invalid
+	}
+	req, e := http.NewRequestWithContext(ctx, method, a.Backend.Endpoint+path, bytes.NewReader(body))
+	if e != nil {
+		return nil, invalid
+	}
+	req.Header.Set("Authorization", "Bearer "+acct.Token)
+	req.Header.Set("X-Account", name)
+	if method == "POST" {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", id)
+	}
+	resp, e := a.Backend.client.Do(req)
+	if e != nil {
+		return nil, downstream
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 409 {
+		return nil, business
+	}
+	if resp.StatusCode != 200 {
+		return nil, downstream
+	}
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	if e != nil || len(raw) > 65536 {
+		return nil, downstream
+	}
+	if op == "probe" {
+		var h struct{ Idempotent, Write bool }
+		if json.Unmarshal(raw, &h) != nil || acct.Write && (!h.Idempotent || !h.Write) {
+			return nil, business
+		}
+		return nil, nil
+	}
+	var items []ticket.Item
+	if json.Unmarshal(raw, &items) != nil || len(items) > 51 || op != "list" && len(items) != 1 {
+		return nil, downstream
+	}
+	for _, x := range items {
+		if x.Project != acct.Project || x.Requester != who || x.ID <= 0 || !ticket.ValidTitle(x.Title) {
+			return nil, downstream
+		}
+	}
+	start := min(len(items), 10*in.Page)
+	return items[start:min(len(items), start+10)], nil
+}
+func (a *App) quota(ctx context.Context, id, key string) error {
+	// A single tenant and connector share the outer ceiling.
+	n, e := a.Cache.Eval(ctx, `for i,k in ipairs(KEYS) do local v=redis.call('INCR',k); if v==1 then redis.call('EXPIRE',k,2) end; if v>tonumber(ARGV[i]) then return 0 end end; return 1`, []string{"all:" + second(), id + ":" + second(), key + ":" + second()}, 500, 160, 320).Int()
+	if e != nil {
+		return unavailable
+	}
+	if n == 0 {
+		return limited
+	}
+	return nil
+}
+func second() string { return strconv.FormatInt(time.Now().Unix(), 10) }
