@@ -1,0 +1,36 @@
+# EAC 企业 Agent 业务连接与治理平台
+
+[产品总体技术规划](docs/EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](docs/EAC_02_详细软件设计_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md) · [源码核查](docs/EAC_04_开源源码核查与选型验证_V2.3.md)
+
+当前交付为本地开发基线。Compose 启动 Casdoor v4.37.0、两个 PostgreSQL 17.6 实例及 Redis 7.4.5。Go 模块提供机器令牌声明匹配与集成测试。EAC 管理台、业务 API、MCP 网关、完整 IAM 和 Worker 按产品计划开发。
+
+## 快速开始
+
+从仓库根目录执行。需要 Linux、Docker Compose v2（支持 --wait）、Python 3.9+ 和可用的 19000 端口。首次运行需要拉取镜像。测试使用固定摘要的 Go 1.25.14 容器。
+
+```sh
+cd deploy/compose
+python3 init.py
+docker compose up -d --wait --wait-timeout 180
+sh check.sh
+```
+
+也可在根目录执行 `make integration` 完成上述步骤。检查脚本可重复运行。成功时显示 eac、PONG 和两个 Go 包通过。测试先运行 go vet，再检查发现文档、JWKS、RS256 签名和声明。错误秘密由签发端拒绝，错误受众由 Go 模块拒绝。测试不发起任何真实业务调用。
+
+仅在本机访问 http://127.0.0.1:19000 ，这是 Casdoor 管理入口。初始账号为 built-in/admin，密码见 deploy/compose/.env 中的 ADMIN_PASSWORD。不要在工单或日志粘贴文件内容。项目仅面向隔离的个人开发环境。
+
+## 运维与限制
+
+以下操作均在 deploy/compose 下执行。
+
+```sh
+docker compose ps
+docker compose restart casdoor
+sh check.sh
+docker compose down
+```
+
+- 停止后保留具名卷。business 保存 EAC 开发库，identity 保存 Casdoor 数据和密钥，go-cache 可重建。Redis 不持久化。不要使用带 -v 的停止命令清理有用数据。
+- init.py 只在首次启动生成随机凭证，重复执行沿用原配置。请将 .env 和 .local 与卷配套加密保管。文件遗失时先恢复对应版本，不能用新文件接管旧卷。环境变量同名值会覆盖 Compose 的 .env，避免在 shell 预置这些值。
+- 排障先运行 docker compose config -q 和 docker compose ps。端口冲突需释放本机 19000。发现文档的 issuer 与测试常量必须一致。数据库认证失败时核对卷与初始化配置。禁止公开完整配置输出。
+- 本地 HTTP、数据库初始化账号、环境变量秘密及探测客户端仅限开发。生产部署须改用 TLS、最小权限账号、受管密钥和独立签名证书，关闭自注册与测试应用，完成隔离、备份及恢复验收。Docker 管理员可读取本地凭证。

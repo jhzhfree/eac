@@ -1,0 +1,75 @@
+name: eac-local
+x-db: &db
+  image: postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_USER"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+services:
+  verify:
+    profiles: [test]
+    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    environment:
+      PROBE_SECRET: ${PROBE_SECRET:?}
+      GOCACHE: /cache
+      GOPROXY: "off"
+    working_dir: /src
+    volumes:
+      - ../../tests:/src/tests:ro
+      - ../../internal:/src/internal:ro
+      - ../../go.mod:/src/go.mod:ro
+      - go-cache:/cache
+    command: ["sh", "-ec", "go vet -tags integration ./... && go test -tags integration -count=1 -v ./..."]
+  postgres:
+    <<: *db
+    environment:
+      POSTGRES_USER: eac
+      POSTGRES_PASSWORD: ${EAC_PASSWORD:?run python3 init.py}
+    volumes: [business:/var/lib/postgresql/data]
+  identity-db:
+    <<: *db
+    environment:
+      POSTGRES_USER: casdoor
+      POSTGRES_PASSWORD: ${IDP_PASSWORD:?run python3 init.py}
+    volumes: [identity:/var/lib/postgresql/data]
+    networks: [idp]
+  redis:
+    image: redis:7.4.5-alpine@sha256:bb186d083732f669da90be8b0f975a37812b15e913465bb14d845db72a4e3e08
+    environment:
+      REDISCLI_AUTH: ${CACHE_PASSWORD:?run python3 init.py}
+    command: ["sh","-ec",'exec redis-server --save "" --appendonly no --requirepass "$$REDISCLI_AUTH"']
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  casdoor:
+    image: casbin/casdoor:v4.37.0@sha256:b4b23adefe0e32cc15367a9ff4a0eb4d7eb5871659ba1bf4770d840a702edaea
+    depends_on:
+      identity-db:
+        condition: service_healthy
+    networks: [idp, default]
+    ports: ["127.0.0.1:19000:8000"]
+    environment:
+      driverName: postgres
+      dataSourceName: host=identity-db port=5432 user=casdoor password=${IDP_PASSWORD:?} dbname=casdoor sslmode=disable
+      dbName: casdoor
+      origin: http://127.0.0.1:19000
+      initAdminPassword: ${ADMIN_PASSWORD:?}
+      initDataNewOnly: "true"
+      showSql: "false"
+    volumes:
+      - type: bind
+        source: ./.local/init_data.json
+        target: /init_data.json
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  idp:
+    internal: true
+volumes:
+  business:
+  identity:
+  go-cache:
