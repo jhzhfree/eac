@@ -26,3 +26,7 @@ standard-mobile-test:
 standard-integration:
 	@test -n "$$EAC_TEST_DATABASE" && test -n "$$EAC_TEST_REDIS" || { echo "Set EAC_TEST_DATABASE and EAC_TEST_REDIS to isolated test services"; exit 1; }
 	$(MAKE) check
+
+.PHONY: enterprise-sdk
+enterprise-sdk:
+	EAC_TEST_SDK=1 $(MAKE) pilot-test

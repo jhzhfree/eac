@@ -201,6 +201,20 @@ assert.ok(result.ticketId);
 await api(tokens.b, "/v1/status/" + result.invocationId, null, 403);
 await api(tokens.a, create, { ...input, title: "changed" }, 409);
 console.log("PASS: 50 writes, one invocation, ticket", result.ticketId);
+if (process.env.EAC_TEST_SDK === "1") {
+    const options = {
+        env: {
+            ...process.env,
+            SDK_SERVICE: name,
+            SDK_TOKEN: tokens.a,
+            SDK_KEY: input.key,
+            SDK_ID: result.invocationId,
+        },
+        stdio: "inherit",
+    };
+    execFileSync("go", ["test", "-count=1", "./sdk/go"], options);
+    execFileSync("python3", ["-B", "sdk/python/test_eac.py"], options);
+}
 const client = await connect(base, name, tokens.a);
 try {
     assert.equal((await client.listTools()).tools.length, 2);
