@@ -216,3 +216,12 @@ em {
     width: 100%;
   }
 }
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f2f6f8;
+  padding: 16px;
+}
+.workspace > p {
+  overflow-wrap: anywhere;
+}

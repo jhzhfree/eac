@@ -23,6 +23,9 @@ func fail(w http.ResponseWriter, e error) {
 		status = 503
 		e = unavailable
 	}
+	if status == 429 {
+		w.Header().Set("Retry-After", "1")
+	}
 	if status == 401 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
@@ -49,7 +52,7 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"GET /admin/v1/state", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
 	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
@@ -62,11 +65,15 @@ func (a *App) Handler(static string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		if r.Header.Get("X-Tenant") != "" || r.Header.Get("X-Tenant-Id") != "" || r.URL.Query().Has("tenant") {
+			a.reject(w, r, "anonymous", denied)
+			return
+		}
 		if o := r.Header.Get("Origin"); o != "" && o != a.Origin {
 			fail(w, denied)
 			return
 		}
-		if r.Method == "POST" && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if r.Method == "POST" && strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]) != "application/json" {
 			fail(w, invalid)
 			return
 		}
@@ -95,6 +102,21 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	reject := func(e error) { a.reject(w, r, u.ID, e) }
 	switch r.URL.Path {
+	case "/admin/v1/validate":
+		var test struct {
+			ID    string
+			Input Input
+		}
+		if decode(r.Body, &test) != nil {
+			reject(invalid)
+			return
+		}
+		report, e := a.validate(ctx, u, test.ID, test.Input)
+		if e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, report)
 	case "/admin/v1/events":
 		if u.Role != "auditor" {
 			reject(denied)
@@ -112,6 +134,16 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			reject(unavailable)
 			return
 		}
+		a.filter(&s, u)
+		reviews := M{}
+		for id, rel := range s.Releases {
+			reviews[id] = a.review(s, rel)
+		}
+		delegate := ""
+		if u.Role == "user" {
+			delegate = u.ID
+		}
+		portal := a.portal(s, r.URL.Query().Get("instance"), delegate)
 		for id, d := range s.Devices {
 			d.Credential.KeyHash = ""
 			d.Credential.Challenge = ""
@@ -132,14 +164,18 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		for name, x := range a.Accounts {
 			accounts[name] = M{"project": x.Project, "write": x.Write}
 		}
-		write(w, 200, M{"actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+		write(w, 200, M{"reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
-		if u.Role != "reviewer" {
+		if u.Role != "reviewer" || a.scope(u) != "" {
 			reject(denied)
 			return
 		}
 		var body struct{ Account string }
 		if decode(r.Body, &body) != nil {
+			reject(invalid)
+			return
+		}
+		if _, ok := a.Accounts[body.Account]; !ok {
 			reject(invalid)
 			return
 		}
@@ -165,6 +201,10 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			}
 			c.Reason = "device enrollment"
 			u.ID = c.ID
+		}
+		if e := a.checkWriteSupport(ctx, u, c); e != nil {
+			reject(e)
+			return
 		}
 		result, e := a.change(ctx, u, c)
 		if e != nil {
@@ -244,6 +284,9 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 			in.Key = k
 		}
 		x, e = a.call(ctx, p, service+"/"+r.PathValue("tool"), in)
+	}
+	if x.ID != "" {
+		w.Header().Set("X-Trace-Id", x.ID)
 	}
 	if e != nil {
 		a.reject(w, r, p.ID, e)

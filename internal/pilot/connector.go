@@ -137,7 +137,7 @@ func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]t
 }
 func (a *App) quota(ctx context.Context, id, key string) error {
 	// A single tenant and connector share the outer ceiling.
-	n, e := a.Cache.Eval(ctx, `for i,k in ipairs(KEYS) do local v=redis.call('INCR',k); if v==1 then redis.call('EXPIRE',k,2) end; if v>tonumber(ARGV[i]) then return 0 end end; return 1`, []string{"all:" + second(), id + ":" + second(), key + ":" + second()}, 500, 160, 320).Int()
+	n, e := a.Cache.Eval(ctx, `for i,k in ipairs(KEYS) do local v=redis.call('INCR',k); if v==1 then redis.call('EXPIRE',k,2) end; if v>tonumber(ARGV[i]) then return 0 end end; return 1`, []string{"tenant:" + second(), "instance:" + id + ":" + second(), "tool:" + key + ":" + second()}, 500, 160, 320).Int()
 	if e != nil {
 		return unavailable
 	}

@@ -60,6 +60,17 @@ for (const tool of ["create", "list"]) {
         },
     });
     await cmd(author, "approve", id, {}, 403);
+    const check = await api(author, "/admin/v1/validate", {
+        ID: id,
+        Input: tool === "list" ? { page: 0 } : { key: "test", title: "test" },
+    });
+    assert.equal(check.mode, "mock");
+    await api(
+        author,
+        "/admin/v1/validate",
+        { ID: id, Input: { project: "overwrite" } },
+        400,
+    );
     await cmd(reviewer, "approve", id);
     await cmd(op, "activate", id);
     releases[tool] = id;
@@ -135,6 +146,33 @@ assert.equal(
 );
 await api(tokens.a, "/admin/v1/state", null, 401);
 assert.equal((await api(tokens.b, catalog)).length, 1);
+await api(tokens.a, catalog, null, 403, { "X-Tenant": "other" });
+const read = "/v1/call/" + name + "/list";
+const delegate = {
+    Grant: {
+        Instance: "pilot-a",
+        Release: releases.list,
+        Account: "teamA",
+        Expires: Math.floor(Date.now() / 1000) + 600,
+        Action: "both",
+    },
+};
+const { id: delegation } = await cmd(env.PILOT_USER, "delegate", "", delegate);
+await cmd(reviewer, "grant", delegation);
+await cmd(reviewer, "grant", delegation);
+await api(tokens.a, read, {}, 200, { "X-Delegation": "user" });
+await api(tokens.a, read, {}, 403, { "X-Delegation": "forged" });
+await cmd(env.PILOT_USER, "withdraw", delegation);
+await api(tokens.a, read, {}, 403, { "X-Delegation": "user" });
+const initial = tokens.b;
+tokens.b = (await cmd(op, "rotate", "pilot-b")).value;
+await api(initial, catalog, null, 401);
+await cmd(op, "block", "device/pilot-b");
+await api(tokens.b, catalog, null, 401);
+await cmd(op, "unblock", "device/pilot-b");
+console.log(
+    "PASS: contract mock, tenant isolation, delegation withdrawal, duplicate approval, rotation and freeze",
+);
 const input = { title: "Network support", key: randomUUID() };
 await api(tokens.b, create, input, 403);
 await api(tokens.a, create, { ...input, project: "forged" }, 400);

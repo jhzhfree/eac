@@ -77,8 +77,11 @@ func (a *App) actor(r *http.Request) (Actor, error) {
 		return Actor{}, unauthorized
 	}
 	sub, e := a.Cache.Get(r.Context(), "session:"+iam.Hash(c.Value)).Result()
-	role := a.Users[sub]
-	if e != nil || role == "" {
+	role, scope, scoped := strings.Cut(a.Users[sub], "@")
+	if scoped && (!valid(scope) || role == "auditor") {
+		return Actor{}, unauthorized
+	}
+	if e != nil || !map[string]bool{"author": true, "operator": true, "user": true, "reviewer": true, "auditor": true}[role] {
 		return Actor{}, unauthorized
 	}
 	return Actor{sub, role}, nil

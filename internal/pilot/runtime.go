@@ -120,6 +120,18 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		requestID = out.ID
 	}
 	items, e := a.send(ctx, g.Account, who, r.Operation, requestID, in)
+	// A single read retry must re-check both credential and grant after the first attempt.
+	if e == downstream && r.Operation == "list" && ctx.Err() == nil {
+		next, err := a.state(ctx)
+		if err != nil {
+			return unavailable
+		}
+		_, approved, _, allowed := next.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
+		if !allowed || approved != gid || !p.valid(next) {
+			return denied
+		}
+		items, e = a.send(ctx, g.Account, who, r.Operation, requestID, in)
+	}
 	if e != nil {
 		out.Status = "FAILED"
 		if e == downstream {
@@ -160,6 +172,9 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 		return Result{}, denied
 	}
 	if x.Status == "UNKNOWN" && r.Operation == "create" {
+		if e := a.quota(ctx, p.ID, key); e != nil {
+			return Result{}, e
+		}
 		items, e := a.send(ctx, g.Account, p.ID, "receipt", id, Input{})
 		if e == nil && len(items) == 1 {
 			x.Receipt = items[0].ID

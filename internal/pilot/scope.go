@@ -1,0 +1,67 @@
+package pilot
+
+import "strings"
+
+// Optional role@system mappings are confined to an explicitly assigned system.
+// Global identities, audit feeds and service-wide switches stay tenant-wide.
+func (a *App) scope(u Actor) string {
+	if u.Role == "enroll" {
+		return ""
+	}
+	_, scope, _ := strings.Cut(a.Users[u.ID], "@")
+	return scope
+}
+func (a *App) allowed(s *State, u Actor, c Command) bool {
+	scope := a.scope(u)
+	if scope == "" {
+		return true
+	}
+	switch c.Action {
+	case "system":
+		return c.System.Code == scope
+	case "candidate":
+		return c.Manifest.System == scope
+	case "approve", "reject", "activate":
+		return s.Releases[c.ID].System == scope
+	case "delegate", "subscribe":
+		return s.Releases[c.Grant.Release].System == scope
+	case "grant", "refuse", "revoke", "withdraw":
+		return s.Releases[s.Grants[c.ID].Release].System == scope
+	case "block", "unblock":
+		return c.ID == "system/"+scope
+	}
+	return false
+}
+func (a *App) filter(s *State, u Actor) {
+	scope := a.scope(u)
+	if scope == "" {
+		return
+	}
+	for k := range s.Systems {
+		if k != scope {
+			delete(s.Systems, k)
+		}
+	}
+	for k, r := range s.Releases {
+		if r.System != scope {
+			delete(s.Releases, k)
+		}
+	}
+	for k, id := range s.Active {
+		if s.Releases[id].System != scope {
+			delete(s.Active, k)
+		}
+	}
+	for k, g := range s.Grants {
+		if s.Releases[g.Release].System != scope {
+			delete(s.Grants, k)
+		}
+	}
+	for k := range s.Blocked {
+		if k != "system/"+scope && !strings.HasPrefix(k, "device/") {
+			if _, ok := s.Active[strings.TrimPrefix(k, "tool/")]; !ok && !strings.HasPrefix(k, "service/") {
+				delete(s.Blocked, k)
+			}
+		}
+	}
+}

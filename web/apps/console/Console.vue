@@ -23,6 +23,8 @@ interface Grant {
   Expires: number;
 }
 interface Snapshot {
+  reviews: Index<unknown>;
+  portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
   actor: { Role: string; ID: string };
   metrics: Index<number>;
   accounts: Index<{ project: string; write: boolean }>;
@@ -153,8 +155,20 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     );
   return r.status === 204 ? null : r.json();
 }
+function testRelease(r: Release) {
+  run(async () => {
+    const Input =
+      r.Operation === "list"
+        ? { page: 0 }
+        : { title: "示例工单", key: "validate" };
+    const report = await request("/admin/v1/validate", { ID: r.ID, Input });
+    note.value = "模拟测试通过 · 未调用业务系统 · " + JSON.stringify(report);
+  });
+}
 async function load() {
-  const v = await request("/admin/v1/state");
+  const v = await request(
+    "/admin/v1/state?instance=" + encodeURIComponent(grant.value.Instance),
+  );
   if (!v || typeof v !== "object" || !("state" in v) || !("actor" in v))
     throw Error("数据格式错误");
   data.value = v as Snapshot;
@@ -449,6 +463,16 @@ onMounted(() => {
           <em>{{ active(r) ? "已激活" : labels[r.Status] }}</em>
           <p>{{ r.System }} · {{ r.Description }} · {{ r.Author }}</p>
           <code>{{ r.ID }}</code>
+          <details>
+            <summary>审核契约、目标和版本差异</summary>
+            <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
+            <button
+              v-if="role === 'author' || role === 'reviewer'"
+              @click="testRelease(r)"
+            >
+              模拟测试
+            </button>
+          </details>
           <template v-if="role === 'reviewer' && r.Status === 'pending'"
             ><button @click="command('approve', r.ID)">批准</button>
             <button @click="command('reject', r.ID)">拒绝</button></template
@@ -473,13 +497,24 @@ onMounted(() => {
           v-if="role === 'user' || role === 'author'"
           @submit.prevent="subscribe"
         >
-          <select required v-model="grant.Instance">
+          <select
+            required
+            v-model="grant.Instance"
+            @change="
+              grant.Release = '';
+              run(load);
+            "
+          >
             <option value="">选择实例</option>
             <option v-for="(_, id) in s.Devices">{{ id }}</option></select
           ><select required v-model="grant.Release">
             <option value="">生效能力</option>
             <option
-              v-for="r in Object.values(s.Releases).filter(active)"
+              v-for="r in Object.values(s.Releases).filter(
+                (x) =>
+                  data?.portal[x.ID] &&
+                  (role !== 'user' || x.Operation === 'list'),
+              )"
               :value="r.ID"
             >
               {{ r.Service }} / {{ r.Tool }}
@@ -497,6 +532,21 @@ onMounted(() => {
             {{ role === "user" ? "申请只读委托" : "申请订阅" }} · 24h
           </button>
         </form>
+        <article v-if="grant.Instance">
+          <h2>实例目录 · {{ grant.Instance }}</h2>
+          <p v-for="(item, id) in data.portal">
+            {{ s.Releases[id]?.Service }} / {{ s.Releases[id]?.Tool }} ·
+            {{
+              item.status === "available"
+                ? "可申请"
+                : item.status === "pending"
+                  ? "申请中"
+                  : "已订阅"
+            }}
+            · {{ item.discover ? "可发现" : "不可发现" }} ·
+            {{ item.invoke ? "可调用" : "不可调用" }}
+          </p>
+        </article>
         <article v-for="(g, id) in s.Grants">
           <b
             >{{ g.Instance }} → {{ s.Releases[g.Release]?.Service }} /

@@ -50,3 +50,34 @@ func TestUntrustedEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemScopeAndGroupSnapshot(t *testing.T) {
+	a := App{Users: map[string]string{"alice": "author@desk"}, Accounts: map[string]ticket.Account{"team": {Project: "it"}}}
+	actor := Actor{"alice", "author"}
+	dev := Device{Organization: "it", Credential: iam.Credential{PublicKey: "valid", KeyHash: "key"}}
+	s := State{Releases: map[string]Release{
+		"r":     {Manifest: Manifest{System: "desk", Service: "svc", Tool: "list", Operation: "list"}, ID: "r", Status: "approved"},
+		"other": {Manifest: Manifest{System: "other"}}},
+		Devices: map[string]Device{"one": dev, "two": dev}, Active: map[string]string{"svc/list": "r"}, Grants: map[string]Subscription{}}
+	cmd := Command{Action: "subscribe", Organization: "it", Reason: "integration", Grant: Grant{Release: "other", Action: "both", Account: "team", Expires: time.Now().Unix() + 60}}
+	if _, err := a.apply(&s, actor, cmd, time.Now()); err != denied {
+		t.Fatal("cross-system grant")
+	}
+	cmd.Grant.Release = "r"
+	if _, err := a.apply(&s, actor, cmd, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.Devices["later"] = dev
+	if len(s.Grants) != 2 {
+		t.Fatal("group must be a snapshot")
+	}
+	for _, g := range s.Grants {
+		if g.Status != "pending" || g.Instance == "later" {
+			t.Fatal("auto approval")
+		}
+	}
+	a.filter(&s, actor)
+	if len(s.Releases) != 1 {
+		t.Fatal("scope filter")
+	}
+}

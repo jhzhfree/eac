@@ -43,6 +43,7 @@ type State struct {
 	Blocked  map[string]bool
 }
 type Command struct {
+	Organization                                     string
 	Action, ID, Reason, PublicKey, Proof, Invitation string
 	Version                                          int
 	System                                           System
@@ -155,7 +156,7 @@ var roles = map[string]string{
 }
 
 func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
-	if roles[c.Action] != u.Role || u.Role == "" {
+	if !a.allowed(s, u, c) || roles[c.Action] != u.Role || u.Role == "" {
 		return nil, denied
 	}
 	if len(c.Reason) > 160 || len(c.ID) > 160 || u.Role != "enroll" && strings.TrimSpace(c.Reason) == "" {
@@ -179,6 +180,11 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		out["id"] = x.Code
 	case "candidate":
 		m := c.Manifest
+		for _, existing := range s.Releases {
+			if existing.Service == m.Service && existing.System != m.System {
+				return nil, denied
+			}
+		}
 		if !valid(m.Service, m.Tool, m.System) || s.Systems[m.System].Code == "" || m.Description == "" || len(m.Description) > 240 || m.Operation != "list" && m.Operation != "create" || m.Operation == "create" && !a.Backend.Writes {
 			return nil, invalid
 		}
@@ -192,7 +198,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if r.Status != "pending" || r.Author == u.ID {
 			return nil, denied
 		}
-		r.Status = c.Action + "d"
+		r.Status = "approved"
 		if c.Action == "reject" {
 			r.Status = "rejected"
 		}
@@ -247,6 +253,29 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 		s.Blocked[id] = c.Action == "block"
 	case "delegate", "subscribe":
+		if c.Organization != "" {
+			if c.Action != "subscribe" || c.Grant.Instance != "" || !valid(c.Organization) {
+				return nil, invalid
+			}
+			// Expand a group to explicitly reviewable instances. Future members inherit nothing.
+			group := c.Organization
+			c.Organization = ""
+			subscriptions := map[string]any{}
+			for k, dev := range s.Devices {
+				if dev.Organization == group && dev.ready() && !s.Blocked["device/"+k] {
+					c.Grant.Instance = k
+					member, e := a.apply(s, u, c, now)
+					if e != nil {
+						return nil, e
+					}
+					subscriptions[k] = member["id"]
+				}
+			}
+			if len(subscriptions) == 0 {
+				return nil, invalid
+			}
+			return M{"id": subscriptions}, nil
+		}
 		x := c.Grant
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
@@ -270,6 +299,9 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 		switch c.Action {
 		case "grant", "refuse":
+			if c.Action == "grant" && g.Status == "approved" {
+				return out, nil
+			}
 			if g.Status != "pending" || g.Author == u.ID {
 				return nil, denied
 			}
