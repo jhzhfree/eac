@@ -2,6 +2,12 @@
 
 [产品总体技术规划](docs/EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](docs/EAC_02_详细软件设计_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md) · [源码核查](docs/EAC_04_开源源码核查与选型验证_V2.3.md)
 
+## P3 · V0.3 Enterprise
+
+[部署、实测兼容矩阵与验收记录](docs/P3-enterprise.md) · [Go SDK](sdk/go) · [Python SDK](sdk/python) · [分区 Worker](cmd/worker)
+
+在隔离环境执行 `make enterprise` 启动管理台和独立 mTLS Worker。运维工作台确认 branch 在线后运行 `make enterprise-zone-test`。分区测试会创建工单并修改测试策略。联邦采用部署方登记的只读上游，默认关闭。使用 `make enterprise-stop` 停止整套环境并保留数据卷。
+
 ## P2 · V0.2 Standard
 
 [操作手册与功能验收记录](docs/P2-standard.md) · [标准能力测试](tests/standard)
