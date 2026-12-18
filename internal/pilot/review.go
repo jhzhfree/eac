@@ -20,13 +20,22 @@ func (a *App) review(s State, r Release) M {
 	}
 	previous := s.Releases[s.Active[r.key()]]
 	path := "/tickets"
+	zoneName := s.Systems[r.System].Zone
+	connector := a.Backend.Fingerprint()
+	if b, ok := a.Hub.Route(zoneName); ok {
+		connector = b.Profile
+	}
 	if r.Source != "" {
 		path = r.Source
+		connector = r.Pin
+		if f := a.sources[r.Source]; f != nil {
+			path = f.Origin + "/mcp/" + f.Service + "#" + f.Tool
+		}
 	}
 	return M{"risk": risk, "method": method, "path": path, "input": schema(r.Operation),
-		"output":            M{"ticketId": "int64", "title": "string", "project": "string", "requester": "string"},
-		"mapping":           M{"requester": "verified instance or delegate", "project": "approved account", "requestId": "invocationId"},
-		"connectorRevision": a.Backend.Fingerprint(), "matchesConfiguration": a.current(&s, r),
+		"output":  M{"ticketId": "int64", "title": "string", "project": "string", "requester": "string"},
+		"mapping": M{"requester": "verified instance or delegate", "project": "approved account", "requestId": "invocationId"},
+		"zone":    zoneName, "connectorRevision": connector, "matchesConfiguration": a.current(&s, r),
 		"previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
 }
 func (a *App) portal(s State, id, delegate string) M {
@@ -76,7 +85,8 @@ func (a *App) validate(ctx context.Context, u Actor, id string, in Input) (M, er
 	return M{"mode": "mock", "schema": "passed", "example": []ticket.Item{sample}}, nil
 }
 func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
-	if c.Action != "approve" || u.Role != "reviewer" {
+	publishing := u.Role == "operator" && (c.Action == "activate" || c.Action == "canary")
+	if !publishing && (c.Action != "approve" || u.Role != "reviewer") {
 		return nil
 	}
 	s, e := a.state(ctx)
@@ -85,6 +95,16 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	}
 	if !a.allowed(&s, u, c) {
 		return denied
+	}
+	if publishing {
+		r := s.Releases[c.ID]
+		if r.Source == "" {
+			return nil
+		}
+		if r.Status != "approved" || !a.current(&s, r) {
+			return denied
+		}
+		return a.verifySource(ctx, r)
 	}
 	if r := s.Releases[c.ID]; r.Source != "" {
 		if !a.current(&s, r) || r.Status != "pending" || r.Author == u.ID {

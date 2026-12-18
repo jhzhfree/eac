@@ -90,6 +90,10 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 		if tool != nil || meta["readOnlyHint"] != true || description == "" || len(description) > 240 || digest(v["inputSchema"]) != digest(schema("list")) {
 			return nil, denied
 		}
+		// A deployment counter advances on unrelated grants. Pin the tool revision itself.
+		if metadata, ok := v["_meta"].(map[string]any); ok {
+			delete(metadata, "eac/version")
+		}
 		tool = v
 	}
 	if tool == nil {
@@ -110,6 +114,9 @@ func (f *Source) read(ctx context.Context, who, project string, in Input) ([]tic
 		return nil, e
 	}
 	var x Result
+	if res.IsError && len(res.Content) == 1 && (res.Content[0].Text == "ACCESS_DENIED" || res.Content[0].Text == "INVALID_CREDENTIAL") {
+		return nil, denied
+	}
 	if res.IsError || len(res.Content) != 1 || res.Content[0].Type != "text" || json.Unmarshal([]byte(res.Content[0].Text), &x) != nil || x.Status != "SUCCESS" || len(x.Items) > 10 {
 		return nil, downstream
 	}

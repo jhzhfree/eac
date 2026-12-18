@@ -105,6 +105,21 @@ func TestFederationDrift(t *testing.T) {
 			t.Fatal("not quarantined", e)
 		}
 	}
+	for _, action := range []string{"activate", "canary"} {
+		if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
+			t.Fatal(e)
+		}
+		changed.Store(false)
+		cmd := Command{ID: r.ID, Action: action}
+		actor := Actor{"op", "operator"}
+		if e = a.checkWriteSupport(ctx, actor, cmd); e != nil {
+			t.Fatal(action, e)
+		}
+		changed.Store(true)
+		if e = a.checkWriteSupport(ctx, actor, cmd); e != denied {
+			t.Fatal("published after drift", action, e)
+		}
+	}
 	if calls.Load() != 1 {
 		t.Fatal("upstream execution after drift")
 	}
