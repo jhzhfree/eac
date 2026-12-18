@@ -44,6 +44,9 @@ func main() {
 	if json.Unmarshal([]byte(env("ACCOUNTS")), &a.Accounts) != nil || json.Unmarshal([]byte(env("USER_ROLES")), &a.Users) != nil {
 		log.Fatal("identity configuration")
 	}
+	if raw := os.Getenv("MCP_SOURCES"); raw != "" && a.RegisterSources(raw) != nil {
+		log.Fatal("invalid MCP sources")
+	}
 	if profile := os.Getenv("BUSINESS_OAUTH"); profile != "" {
 		if json.Unmarshal([]byte(profile), &a.OAuth) != nil || !a.OAuth.Valid() {
 			log.Fatal("invalid business oauth")

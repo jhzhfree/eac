@@ -21,7 +21,11 @@ type Device struct {
 	Agent, App, Platform, Organization, Owner, Client, Subject string
 	Credential                                                 iam.Credential
 }
-type Manifest struct{ System, Service, Tool, Description, Operation, Tag string }
+type Manifest struct {
+	System, Service, Tool, Description, Operation, Tag string
+	Source                                             string `json:"source,omitempty"`
+	Pin                                                string `json:"pin,omitempty"`
+}
 type Release struct {
 	Manifest
 	ID, Author, Status string
@@ -59,6 +63,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	sources                                         map[string]*Source
 	Evaluator                                       PolicyEvaluator
 	Transport                                       Connector
 	OAuth                                           OAuthProfile
@@ -242,7 +247,10 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if !valid(m.Service, m.Tool, m.System) || s.Systems[m.System].Code == "" || m.Description == "" || len(m.Description) > 240 || risk(m.Operation) == "" || m.Operation != "list" && !a.Backend.Writes {
 			return nil, invalid
 		}
-		h := digest([]any{m, s.Systems[m.System], a.Backend.Fingerprint()})
+		h := a.revision(m, s.Systems[m.System])
+		if h == "" {
+			return nil, invalid
+		}
 		if _, ok := s.Releases[h]; ok {
 			return nil, conflict
 		}
@@ -353,6 +361,9 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		x := c.Grant
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
+		if rel.Source != "" && (a.sources[rel.Source] == nil || x.Account != a.sources[rel.Source].Account) {
+			return nil, denied
+		}
 		if rel.Operation == "submit" && !s.Devices[x.Instance].RequireProof {
 			return nil, denied
 		}
@@ -404,5 +415,5 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 	return out, nil
 }
 func (a *App) current(s *State, r Release) bool {
-	return r.ID == digest([]any{r.Manifest, s.Systems[r.System], a.Backend.Fingerprint()})
+	return r.ID != "" && r.ID == a.revision(r.Manifest, s.Systems[r.System])
 }

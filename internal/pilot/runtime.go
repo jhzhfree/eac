@@ -119,6 +119,34 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if !ok || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
 	}
+	if r.Source != "" {
+		f := a.sources[r.Source]
+		if f == nil || g.Account != f.Account {
+			return denied
+		}
+		if e := a.verifySource(ctx, r); e != nil {
+			return e
+		}
+		next, e := a.state(ctx)
+		if e != nil {
+			return unavailable
+		}
+		latest, grant, _, ok := next.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
+		if !ok || latest.ID != r.ID || grant != gid || !p.valid(next) {
+			return denied
+		}
+		items, e := f.read(ctx, who, a.Accounts[g.Account].Project, in)
+		if e == denied {
+			return a.quarantine(ctx, r)
+		}
+		if e != nil {
+			out.Status = "FAILED"
+			return e
+		}
+		out.Items = items
+		out.Status = "SUCCESS"
+		return nil
+	}
 	requestID := ""
 	if r.Operation != "list" {
 		requestID = out.ID

@@ -15,8 +15,15 @@ func (a *App) review(s State, r Release) M {
 			risk = "R2"
 		}
 	}
+	if r.Source != "" {
+		method = "tools/call"
+	}
 	previous := s.Releases[s.Active[r.key()]]
-	return M{"risk": risk, "method": method, "path": "/tickets", "input": schema(r.Operation),
+	path := "/tickets"
+	if r.Source != "" {
+		path = r.Source
+	}
+	return M{"risk": risk, "method": method, "path": path, "input": schema(r.Operation),
 		"output":            M{"ticketId": "int64", "title": "string", "project": "string", "requester": "string"},
 		"mapping":           M{"requester": "verified instance or delegate", "project": "approved account", "requestId": "invocationId"},
 		"connectorRevision": a.Backend.Fingerprint(), "matchesConfiguration": a.current(&s, r),
@@ -79,7 +86,12 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	if !a.allowed(&s, u, c) {
 		return denied
 	}
-	if r := s.Releases[c.ID]; r.Operation == "list" {
+	if r := s.Releases[c.ID]; r.Source != "" {
+		if !a.current(&s, r) || r.Status != "pending" || r.Author == u.ID {
+			return denied
+		}
+		return a.verifySource(ctx, r)
+	} else if r.Operation == "list" {
 		return nil
 	} else if !a.current(&s, r) || r.Status != "pending" || r.Author == u.ID {
 		return denied

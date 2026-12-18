@@ -19,6 +19,7 @@ services:
       STORAGE_KEY: ${PILOT_STORAGE:?}
       CACHE_ADDR: redis:6379
       BUSINESS_OAUTH: ${BUSINESS_OAUTH:-}
+      MCP_SOURCES: ${MCP_SOURCES:-}
       CACHE_PASSWORD: ${CACHE_PASSWORD:?}
       ORIGIN: http://127.0.0.1:19090
       ISSUER: http://127.0.0.1:19000
