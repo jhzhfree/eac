@@ -31,7 +31,7 @@ async function session(role, run) {
         await browser.close();
     }
 }
-export async function approve(id) {
+export async function approve(id, expiresAt) {
     await session("REVIEWER", async (p) => {
         await p.getByRole("button", { name: "Approvals & jobs" }).click();
         const card = p.locator("article").filter({ hasText: id });
@@ -43,7 +43,21 @@ export async function approve(id) {
         await p.context().setOffline(true);
         await button.click();
         await p.getByText("Online connection required").waitFor();
+        if (expiresAt) {
+            assert.ok(
+                Date.now() < expiresAt,
+                "approval expired before disconnect",
+            );
+            await new Promise((resolve) =>
+                setTimeout(resolve, expiresAt - Date.now() + 250),
+            );
+        }
         await p.context().setOffline(false);
+        if (expiresAt) {
+            await button.click();
+            await p.getByText("Expired. Refresh the list.").waitFor();
+            return;
+        }
         const sent = p.waitForResponse((r) =>
             r.url().endsWith("/admin/v1/decisions"),
         );

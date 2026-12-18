@@ -272,17 +272,31 @@ await api(author, audit, null, 403);
 assert.ok((await api(env.PILOT_AUDITOR, audit)).length);
 assert.ok(Object.hasOwn(await api(op, "/admin/v1/alerts"), "unknown"));
 console.log("PASS MCP resources, prompts, audit filtering and alerts");
-const { id: delegation } = await cmd(env.PILOT_USER, "delegate", "", {
-    Grant: {
-        Instance: name,
-        Release: (await state()).Active[name + "/submit"],
-        Account: "teamA",
-        Action: "both",
-        Expires: Math.floor(Date.now() / 1000) + 600,
-    },
-});
-await cmd(reviewer, "grant", delegation);
+async function delegate(expires) {
+    const { id } = await cmd(env.PILOT_USER, "delegate", "", {
+        Grant: {
+            Instance: name,
+            Release: (await state()).Active[name + "/submit"],
+            Account: "teamA",
+            Action: "both",
+            Expires: expires,
+        },
+    });
+    await cmd(reviewer, "grant", id);
+    return id;
+}
 const asUser = { "X-Delegation": "user" };
+if (env.EAC_TEST_MOBILE === "1") {
+    const mobile = await import("./mobile.mjs");
+    const expires = Math.floor(Date.now() / 1000) + 12;
+    await delegate(expires);
+    const stale = await submit(asUser);
+    await mobile.approve(stale.ID, expires * 1000);
+    await api(reviewer, decide, stale, 409);
+    await jobStatus(stale.ID, "EXPIRED");
+    console.log("PASS expiry while offline and stale decision rejection");
+}
+const delegation = await delegate(Math.floor(Date.now() / 1000) + 600);
 const delegated = await submit(asUser);
 await api(reviewer, decide, delegated);
 async function jobStatus(id, status) {
