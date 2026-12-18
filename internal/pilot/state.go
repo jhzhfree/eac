@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +66,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	snapshot                                        atomic.Pointer[snapshot]
 	Strict                                          bool
 	Epoch, PreviousKey                              string
 	Hub                                             *zone.Hub
@@ -86,7 +88,7 @@ type App struct {
 }
 
 const Schema = `CREATE TABLE IF NOT EXISTS control(id integer PRIMARY KEY CHECK(id=1),data jsonb NOT NULL);
-INSERT INTO control VALUES(1,'{"Systems":{},"Devices":{},"Releases":{},"Active":{},"Grants":{},"Blocked":{}}') ON CONFLICT DO NOTHING;
+INSERT INTO control(id,data) VALUES(1,'{"Systems":{},"Devices":{},"Releases":{},"Active":{},"Grants":{},"Blocked":{}}') ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS events(seq bigserial PRIMARY KEY,at timestamptz default now(),actor text,action text,target text,detail jsonb);
 CREATE TABLE IF NOT EXISTS calls(id text PRIMARY KEY,started timestamptz default now(),instance text,tool text,revision text,grant_id text,request_key text,digest text,status text,receipt bigint,unique(instance,tool,request_key));`
 

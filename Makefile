@@ -67,3 +67,8 @@ recovery-test:
 	sh tests/production/recovery.sh
 failover-test:
 	sh tests/production/failover.sh
+
+.PHONY: capacity-test
+capacity-test:
+	@test -n "$$EAC_TEST_DATABASE" && test -n "$$EAC_TEST_REDIS"
+	EAC_CAPACITY=1 go test -timeout 2h -count=1 -v -run '^TestReplicaTraffic$$' ./internal/pilot

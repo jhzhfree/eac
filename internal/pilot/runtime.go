@@ -36,10 +36,15 @@ func (a *App) event(ctx context.Context, actor, action, target string, info M) e
 }
 func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Result, error) {
 	var out Result
-	s, e := a.state(ctx)
+	s, e := a.runtimeState(ctx)
 	if e != nil {
 		return out, unavailable
 	}
+	return a.callSnapshot(ctx, s, p, key, in)
+}
+func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string, in Input) (Result, error) {
+	var out Result
+	var e error
 	r, gid, g, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
 	if !ok || !p.valid(s) || !a.current(&s, r) {
 		return out, denied
@@ -61,9 +66,14 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 	id := iam.ID()
 	var stored string
 	// An accepted call survives disconnects. On duplicate only return the original receipt.
-	e = a.DB.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status)
+	info := M{"platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
+	e = a.DB.QueryRow(ctx, `WITH reserved AS (
+ INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status)
  VALUES($1,$2,$3,$4,$5,$6,$7,'RUNNING') ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest
- RETURNING id,digest,status,coalesce(receipt,0)`, id, p.ID, key, r.ID, gid, emptyRandom(in.Key), hash).Scan(&out.ID, &stored, &out.Status, &out.Receipt)
+ RETURNING id,digest,status,receipt
+ ), recorded AS (
+ INSERT INTO events(actor,action,target,detail) SELECT $2,'authorized',id,$8::jsonb FROM reserved WHERE id=$1
+ ) SELECT id,digest,status,coalesce(receipt,0) FROM reserved`, id, p.ID, key, r.ID, gid, emptyRandom(in.Key), hash, info).Scan(&out.ID, &stored, &out.Status, &out.Receipt)
 	if e != nil {
 		return Result{}, unavailable
 	}
@@ -73,26 +83,16 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 	if out.ID != id {
 		return out, nil
 	}
-	info := M{"platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
 	out.Status = "DENIED"
-	if e = a.event(ctx, p.ID, "authorized", id, info); e != nil {
-		e = unavailable
-	} else {
-		e = a.dispatch(ctx, p, key, gid, g, r, who, in, &out, 0, s.PolicyID)
-	}
+	e = a.dispatch(ctx, p, key, gid, g, r, who, in, &out, 0, s.PolicyID)
 	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	info["status"] = out.Status
 	info["ticketId"] = out.Receipt
-	tx, err := a.DB.Begin(final)
-	if err != nil {
-		return Result{}, unavailable
-	}
-	defer tx.Rollback(final)
-	if tag, err := tx.Exec(final, "UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='RUNNING'", out.Status, out.Receipt, id); err != nil || tag.RowsAffected() != 1 {
-		return Result{}, unavailable
-	}
-	if _, err = tx.Exec(final, "INSERT INTO events(actor,action,target,detail) VALUES($1,'result',$2,$3)", p.ID, id, info); err != nil || tx.Commit(final) != nil {
+	tag, err := a.DB.Exec(final, `WITH finished AS (
+ UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='RUNNING' RETURNING id
+ ) INSERT INTO events(actor,action,target,detail) SELECT $4,'result',id,$5::jsonb FROM finished`, out.Status, out.Receipt, id, p.ID, info)
+	if err != nil || tag.RowsAffected() != 1 {
 		return Result{}, unavailable
 	}
 	return out, e
@@ -114,7 +114,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		return limited
 	}
 	defer a.slots.release(p.ID, key)
-	s, err := a.state(ctx)
+	s, err := a.runtimeState(ctx)
 	if err != nil {
 		return unavailable
 	}
@@ -130,7 +130,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if e := a.verifySource(ctx, r); e != nil {
 			return e
 		}
-		next, e := a.state(ctx)
+		next, e := a.runtimeState(ctx)
 		if e != nil {
 			return unavailable
 		}
@@ -164,7 +164,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	items, e := a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
 	// A single read retry must re-check both credential and grant after the first attempt.
 	if e == downstream && r.Operation == "list" && ctx.Err() == nil {
-		next, err := a.state(ctx)
+		next, err := a.runtimeState(ctx)
 		if err != nil {
 			return unavailable
 		}
@@ -207,7 +207,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if err != nil {
 		return Result{}, unavailable
 	}
-	s, err := a.state(ctx)
+	s, err := a.runtimeState(ctx)
 	if err != nil {
 		return Result{}, unavailable
 	}

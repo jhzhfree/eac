@@ -369,7 +369,7 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 }
 func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	s, e := a.state(ctx)
+	s, e := a.runtimeState(ctx)
 	if e != nil {
 		fail(w, unavailable)
 		return
@@ -437,7 +437,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Prefer") == "respond-async" {
 			ctx = context.WithValue(ctx, asyncKey{}, true)
 		}
-		x, e = a.call(ctx, p, service+"/"+r.PathValue("tool"), in)
+		x, e = a.callSnapshot(ctx, s, p, service+"/"+r.PathValue("tool"), in)
 	}
 	if x.ID != "" {
 		w.Header().Set("X-Trace-Id", x.ID)
@@ -498,7 +498,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
 			break
 		}
-		x, e := a.call(r.Context(), p, service+"/"+params.Name, in)
+		x, e := a.callSnapshot(r.Context(), s, p, service+"/"+params.Name, in)
 		raw, _ := json.Marshal(x)
 		if e != nil {
 			a.event(r.Context(), p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": e.Error()})

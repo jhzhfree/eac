@@ -1,0 +1,216 @@
+package pilot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/redis/go-redis/v9"
+)
+
+type sample struct {
+	elapsed time.Duration
+	status  int
+}
+
+// The three handlers have separate slots and caches, sharing the authoritative database.
+func TestReplicaTraffic(t *testing.T) {
+	cache := os.Getenv("EAC_TEST_REDIS")
+	if cache == "" {
+		t.Skip("requires isolated Redis")
+	}
+	ctx := t.Context()
+	db := isolatedDB(t)
+	var writes atomic.Int32
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who := r.URL.Query().Get("requester")
+		n := 10
+		if r.Method == "POST" {
+			var in ticket.Item
+			if json.NewDecoder(r.Body).Decode(&in) != nil {
+				w.WriteHeader(400)
+				return
+			}
+			who = in.Requester
+			n = 1
+			writes.Add(1)
+		}
+		items := make([]ticket.Item, n)
+		for i := range items {
+			items[i] = ticket.Item{ID: int64(i + 1), Title: strings.Repeat("x", 137), Project: "it", Requester: who}
+		}
+		time.Sleep(20 * time.Millisecond)
+		write(w, 200, items)
+	}))
+	defer backend.Close()
+	backend.Client().Transport.(*http.Transport).MaxIdleConnsPerHost = 48
+	b := &Backend{Environment: "test", Zone: "test", Endpoint: backend.URL, client: backend.Client(), Writes: true}
+	accounts := map[string]ticket.Account{"desk": {Token: iam.ID(), Project: "it", Write: true}}
+	var servers []*httptest.Server
+	a := &App{DB: db, Backend: b}
+	s, e := a.state(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	x := System{Code: "desk", Zone: b.Zone, Environment: "test"}
+	s.Systems[x.Code] = x
+	keys := make([]string, 12)
+	for i := range keys {
+		id := fmt.Sprintf("agent%d", i)
+		d := Device{Credential: iam.Credential{PublicKey: "enrolled"}}
+		keys[i] = d.Credential.Rotate(time.Now())
+		s.Devices[id] = d
+		for _, op := range []string{"create", "list"} {
+			m := Manifest{System: "desk", Service: "desk", Tool: op, Operation: op}
+			r := Release{Manifest: m, ID: a.revision(m, x), Status: "approved"}
+			s.Active[r.key()] = r.ID
+			s.Releases[r.ID] = r
+			s.Grants[id+op] = Subscription{Grant: Grant{Instance: id, Account: "desk", Action: "both", Release: r.ID, Expires: time.Now().Unix() + 7200}, Status: "approved"}
+		}
+	}
+	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
+		t.Fatal(e)
+	}
+	for range 3 {
+		c := redis.NewClient(&redis.Options{Addr: cache})
+		defer c.Close()
+		app := &App{DB: db, Cache: c, Backend: b, Accounts: accounts}
+		server := httptest.NewServer(app.Handler(t.TempDir()))
+		defer server.Close()
+		servers = append(servers, server)
+	}
+	transport := &http.Transport{MaxIdleConnsPerHost: 48}
+	defer transport.CloseIdleConnections()
+	client := http.Client{Timeout: 4 * time.Second, Transport: transport}
+	call := func(ctx context.Context, i int, path, body string) (int, []byte) {
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, servers[i%3].URL+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+keys[i%len(keys)])
+		res, e := client.Do(req)
+		if e != nil {
+			return 0, nil
+		}
+		defer res.Body.Close()
+		data, e := io.ReadAll(res.Body)
+		if e != nil {
+			return 0, nil
+		}
+		return res.StatusCode, data
+	}
+	if status, data := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", ""); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
+		t.Fatal("catalog page", status)
+	}
+	if status, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", ""); status != 400 {
+		t.Fatal("pagination bound")
+	}
+	var wg sync.WaitGroup
+	var bad atomic.Int32
+	for i := range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequestWithContext(ctx, "POST", servers[i%3].URL+"/v1/call/desk/create", strings.NewReader(`{"key":"same","title":"test"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+keys[0])
+			resp, err := client.Do(req)
+			if err != nil {
+				bad.Add(1)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 && resp.StatusCode != 202 {
+				bad.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if writes.Load() != 1 || bad.Load() != 0 {
+		t.Fatal("cross replica replay", writes.Load(), bad.Load())
+	}
+	if os.Getenv("EAC_CAPACITY") == "1" {
+		duration := func(key string, def int) int {
+			if os.Getenv(key) == "" {
+				return def
+			}
+			v, e := strconv.Atoi(os.Getenv(key))
+			if e != nil || v <= 0 || v > 3600 {
+				t.Fatal(key)
+			}
+			return v
+		}
+		rps := duration("EAC_RPS", 300)
+		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
+			count := seconds * rps
+			samples := make([]sample, count)
+			sem := make(chan struct{}, 128)
+			start := time.Now()
+			for i := range count {
+				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
+				time.Sleep(time.Until(due))
+				select {
+				case sem <- struct{}{}:
+				default:
+					continue
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					status, _ := call(ctx, i, "/v1/call/desk/list", "{}")
+					samples[i] = sample{time.Since(due), status}
+				}()
+			}
+			wg.Wait()
+			latencies := make([]time.Duration, 0, count)
+			fail := map[int]int{}
+			for _, v := range samples {
+				if v.status == 200 {
+					latencies = append(latencies, v.elapsed)
+				} else {
+					fail[v.status]++
+				}
+			}
+			sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+			if len(latencies) == 0 {
+				t.Fatal(fail)
+			}
+			t.Logf("phase=%d requests=%d elapsed=%s p95=%s p99=%s errors=%v", phase, count, time.Since(start), latencies[len(latencies)*95/100], latencies[len(latencies)*99/100], fail)
+			if len(fail) > 0 {
+				t.Fail()
+			}
+		}
+	}
+	if _, e = db.Exec(ctx, `UPDATE control SET data=jsonb_set(data,'{Blocked,device/agent0}','true')`); e != nil {
+		t.Fatal(e)
+	}
+	for i := range 3 {
+		req, _ := http.NewRequestWithContext(ctx, "GET", servers[i].URL+"/v1/catalog/desk", nil)
+		req.Header.Set("Authorization", "Bearer "+keys[0])
+		resp, e := client.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatal("revoked credential accepted")
+		}
+	}
+}

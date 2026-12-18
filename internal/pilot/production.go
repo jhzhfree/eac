@@ -98,3 +98,33 @@ func (a *App) available(ctx context.Context) bool {
 	}
 	return false
 }
+
+// A runtime snapshot is immutable. Every lookup, including the final dispatch
+// check, validates its random generation against the writable database.
+type snapshot struct {
+	stamp string
+	state State
+}
+
+func (a *App) runtimeState(ctx context.Context) (State, error) {
+	cached := a.snapshot.Load()
+	stamp := ""
+	if cached != nil {
+		stamp = cached.stamp
+	}
+	var next snapshot
+	var data []byte
+	err := a.DB.QueryRow(ctx, `SELECT generation::text, CASE WHEN generation::text<>$1 THEN data END FROM control WHERE id=1`, stamp).Scan(&next.stamp, &data)
+	if err != nil {
+		return State{}, unavailable
+	}
+	if cached != nil && cached.stamp == next.stamp {
+		return cached.state, nil
+	}
+	if len(data) == 0 || json.Unmarshal(data, &next.state) != nil {
+		return State{}, unavailable
+	}
+	next.state.evaluator = a.Evaluator
+	a.snapshot.Store(&next)
+	return next.state, nil
+}

@@ -13,7 +13,11 @@ import (
 )
 
 // StandardSchema adds job state to the existing single-enterprise ledger.
-const StandardSchema = brokerSchema + `ALTER TABLE calls
+const StandardSchema = brokerSchema + `ALTER TABLE control ADD COLUMN IF NOT EXISTS generation uuid NOT NULL DEFAULT gen_random_uuid();
+ CREATE OR REPLACE FUNCTION eac_control_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN NEW.generation:=gen_random_uuid(); RETURN NEW; END $$;
+ CREATE OR REPLACE TRIGGER eac_generation BEFORE UPDATE ON control FOR EACH ROW EXECUTE FUNCTION eac_control_changed();
+ ALTER TABLE calls
  ADD COLUMN IF NOT EXISTS sealed bytea,
  ADD COLUMN IF NOT EXISTS expires timestamptz,
  ADD COLUMN IF NOT EXISTS due timestamptz,
