@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 out=${OUTPUT:-dist/production}
 test "$(cat "$out/revision")" = "$(git rev-parse HEAD)"
-python3 deploy/production/inventory.py
+test -s "$out/dependencies.cdx.json"
+git diff --quiet HEAD -- cmd internal web/apps/console go.mod go.sum deploy/production
 test "$(trivy --version | head -1)" = 'Version: 0.69.3'
 govulncheck -version -db "${VULN_DB:-https://vuln.go.dev}" | grep -F 'govulncheck@v1.11.0'
 govulncheck -db "${VULN_DB:-https://vuln.go.dev}" ./... >"$out/go-scan.txt"
