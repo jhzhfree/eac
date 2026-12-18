@@ -15,3 +15,14 @@ pilot-stop:
 check:
 	go vet ./...
 	go test -count=1 ./...
+
+.PHONY: standard standard-test standard-mobile-test standard-integration
+standard: pilot
+standard-test:
+	node tests/standard/check.mjs
+standard-mobile-test:
+	npm --prefix tests/standard ci
+	EAC_TEST_MOBILE=1 node tests/standard/check.mjs
+standard-integration:
+	@test -n "$$EAC_TEST_DATABASE" && test -n "$$EAC_TEST_REDIS" || { echo "Set EAC_TEST_DATABASE and EAC_TEST_REDIS to isolated test services"; exit 1; }
+	$(MAKE) check

@@ -205,15 +205,16 @@ assert.equal(
     "PROOF_AND_APPROVAL_REQUIRED",
 );
 const call = "/v1/call/" + name + "/";
-async function submit() {
+async function submit(extra = {}) {
     const body = { title: "Controlled change", key: randomUUID() };
-    const x = await machine(call + "submit", body, 202);
+    const x = await machine(call + "submit", body, 202, extra);
     assert.equal(x.status, "PENDING_APPROVAL");
-    await machine(call + "submit", { ...body, title: "changed" }, 409);
+    await machine(call + "submit", { ...body, title: "changed" }, 409, extra);
     const job = (await api(reviewer, "/admin/v1/jobs")).find(
         (j) => j.id === x.invocationId,
     );
     assert.equal(job.title, body.title);
+    assert.equal(job.delegate, extra["X-Delegation"] ?? "");
     return {
         ID: job.id,
         Digest: job.digest,
@@ -271,14 +272,37 @@ await api(author, audit, null, 403);
 assert.ok((await api(env.PILOT_AUDITOR, audit)).length);
 assert.ok(Object.hasOwn(await api(op, "/admin/v1/alerts"), "unknown"));
 console.log("PASS MCP resources, prompts, audit filtering and alerts");
+const { id: delegation } = await cmd(env.PILOT_USER, "delegate", "", {
+    Grant: {
+        Instance: name,
+        Release: (await state()).Active[name + "/submit"],
+        Account: "teamA",
+        Action: "both",
+        Expires: Math.floor(Date.now() / 1000) + 600,
+    },
+});
+await cmd(reviewer, "grant", delegation);
+const asUser = { "X-Delegation": "user" };
+const delegated = await submit(asUser);
+await api(reviewer, decide, delegated);
+async function jobStatus(id, status) {
+    for (let i = 0; i < 45; i++) {
+        const job = (await api(op, "/admin/v1/jobs")).find((j) => j.id === id);
+        if (job?.status === status) return job;
+        await new Promise((r) => setTimeout(r, 400));
+    }
+    throw Error("missing expected status " + status);
+}
+assert.ok((await jobStatus(delegated.ID, "SUCCESS")).receipt);
+const withdrawn = await submit(asUser);
+await api(reviewer, decide, withdrawn);
+await cmd(env.PILOT_USER, "withdraw", delegation);
+await jobStatus(withdrawn.ID, "DENIED");
+console.log("PASS delegated approval and withdrawal before dispatch");
 const blocked = await submit();
 await api(reviewer, decide, blocked);
 await cmd(op, "revoke", grants.submit);
-await new Promise((r) => setTimeout(r, 4000));
-assert.equal(
-    (await api(op, "/admin/v1/jobs")).find((j) => j.id === blocked.ID).status,
-    "DENIED",
-);
+await jobStatus(blocked.ID, "DENIED");
 console.log(
     "PASS approval binding, cancellation, idempotence, post-approval revocation, encrypted result reauthorization",
 );
