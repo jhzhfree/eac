@@ -230,6 +230,13 @@ async function wait(id, status) {
     }
     throw Error("job timeout " + status);
 }
+if (env.EAC_TEST_MOBILE === "1") {
+    const mobile = await import("./mobile.mjs");
+    const job = await submit();
+    await mobile.approve(job.ID);
+    assert.equal((await wait(job.ID, "SUCCESS")).status, "SUCCESS");
+    console.log("PASS mobile offline denial and online approval");
+}
 const cancelled = await submit();
 await api(author, decide, cancelled, 403);
 await api(reviewer, decide, { ...cancelled, Digest: "wrong" }, 403);
@@ -275,3 +282,10 @@ assert.equal(
 console.log(
     "PASS approval binding, cancellation, idempotence, post-approval revocation, encrypted result reauthorization",
 );
+
+if (env.EAC_TEST_MOBILE === "1") {
+    const mobile = await import("./mobile.mjs");
+    await mobile.freeze(name);
+    await machine(catalog, null, 401);
+    console.log("PASS mobile emergency disable and credential rejection");
+}

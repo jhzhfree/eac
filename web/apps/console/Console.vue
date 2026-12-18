@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t, toggleLanguage, english } from "./i18n";
+import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
 interface Release {
@@ -31,6 +33,7 @@ interface Snapshot {
   connector: { Endpoint: string; Environment: string; Zone: string };
   state: {
     Version: number;
+    Policies: Record<string, unknown>;
     Systems: Index<{
       Code: string;
       Name: string;
@@ -51,18 +54,10 @@ interface Snapshot {
     Active: Index<string>;
   };
 }
-type EventRow = {
-  seq: number;
-  at: string;
-  actor: string;
-  action: string;
-  target: string;
-  detail: unknown;
-};
 const data = ref<Snapshot>(),
-  events = ref<EventRow[]>([]),
   s = computed(() => data.value?.state),
   role = computed(() => data.value?.actor.Role);
+const generation = ref(0);
 const page = ref("工作台"),
   token = ref(""),
   error = ref(""),
@@ -71,7 +66,7 @@ const page = ref("工作台"),
   busy = ref(false),
   filter = ref(""),
   offset = ref(0);
-const reason = ref("试点配置"),
+const reason = ref(t("试点配置")),
   system = ref({ Name: "", Owner: "", Code: "", Category: "ITSM" }),
   device = ref({
     App: "",
@@ -81,6 +76,7 @@ const reason = ref("试点配置"),
     Platform: "",
     Client: "",
     Subject: "",
+    RequireProof: false,
   }),
   deviceId = ref("");
 const manifest = ref({
@@ -100,6 +96,8 @@ const grant = ref({
 });
 const tabs = computed(() => [
   "工作台",
+  "审批与任务",
+  "标准工具",
   "业务系统",
   "实例身份",
   "能力发布",
@@ -146,12 +144,12 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     throw Error(
       (
         {
-          401: "登录凭证无效或已过期",
-          403: "权限不足或状态不允许",
-          409: "版本冲突，请刷新后重试",
-          400: "检查必填字段、编号和环境配置",
+          401: t("登录凭证无效或已过期"),
+          403: t("权限不足或状态不允许"),
+          409: t("版本冲突，请刷新后重试"),
+          400: t("检查必填字段、编号和环境配置"),
         } as Index<string>
-      )[r.status] ?? "服务暂不可用",
+      )[r.status] ?? t("服务暂不可用"),
     );
   return r.status === 204 ? null : r.json();
 }
@@ -160,9 +158,10 @@ function testRelease(r: Release) {
     const Input =
       r.Operation === "list"
         ? { page: 0 }
-        : { title: "示例工单", key: "validate" };
+        : { title: t("示例工单"), key: "validate" };
     const report = await request("/admin/v1/validate", { ID: r.ID, Input });
-    note.value = "模拟测试通过 · 未调用业务系统 · " + JSON.stringify(report);
+    note.value =
+      t("模拟测试通过 · 未调用业务系统") + " · " + JSON.stringify(report);
   });
 }
 async function load() {
@@ -170,10 +169,9 @@ async function load() {
     "/admin/v1/state?instance=" + encodeURIComponent(grant.value.Instance),
   );
   if (!v || typeof v !== "object" || !("state" in v) || !("actor" in v))
-    throw Error("数据格式错误");
+    throw Error(t("数据格式错误"));
   data.value = v as Snapshot;
-  if (role.value === "auditor")
-    events.value = (await request("/admin/v1/events")) as EventRow[];
+  generation.value++;
 }
 async function run(task: () => Promise<void>) {
   if (busy.value) return;
@@ -184,7 +182,7 @@ async function run(task: () => Promise<void>) {
   try {
     await task();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "加载失败";
+    error.value = e instanceof Error ? e.message : t("加载失败");
   } finally {
     busy.value = false;
   }
@@ -194,7 +192,7 @@ function command(Action: string, ID = "", fields: object = {}) {
     ["block", "revoke", "rotate", "revokeKey", "activate", "grant"].includes(
       Action,
     ) &&
-    !confirm("确认执行 " + Action + " · " + ID + "？")
+    !confirm(t("确认执行") + " " + Action + " · " + ID + "？")
   )
     return;
   run(async () => {
@@ -204,13 +202,22 @@ function command(Action: string, ID = "", fields: object = {}) {
       Reason: reason.value,
       Version: s.value?.Version,
       ...fields,
-    })) as { invitation?: string; value?: string };
+    })) as { invitation?: string; value?: string; version: number };
     secret.value = out.invitation ?? out.value ?? "";
-    note.value = "已保存";
+    note.value = t("已保存") + " · " + t("审计编号") + " " + out.version;
     await load();
   });
 }
 function toggle(key: string) {
+  if (!navigator.onLine) {
+    error.value = t("仅允许在线操作");
+    return;
+  }
+  if (
+    !s.value?.Blocked[key] &&
+    !confirm(key + " · " + t("停用后该范围内所有新请求和待执行任务将被阻断。"))
+  )
+    return;
   command(s.value?.Blocked[key] ? "unblock" : "block", key);
 }
 function subscribe() {
@@ -221,7 +228,7 @@ function subscribe() {
 function probe(Account: string) {
   run(async () => {
     await request("/admin/v1/probe", { Account });
-    note.value = "只读探测成功 · " + Account;
+    note.value = t("只读探测成功") + " · " + Account;
   });
 }
 async function logout() {
@@ -241,10 +248,10 @@ function copy(r: Release) {
         arguments:
           r.Operation === "list"
             ? { page: 0 }
-            : { title: "示例", key: "unique_key" },
+            : { title: t("示例"), key: "unique_key" },
       }),
     );
-    note.value = "已复制接入示例";
+    note.value = t("已复制接入示例");
   });
 }
 onMounted(() => {
@@ -255,25 +262,28 @@ onMounted(() => {
   <main v-if="!data || !s" class="login">
     <form @submit.prevent="run(load)">
       <b class="brand">EAC</b>
-      <h1>企业连接控制台</h1>
-      <p>使用企业身份管理 Agent 与业务系统的访问权限。</p>
-      <a href="/auth/login">通过 Casdoor 登录 →</a>
+      <button type="button" @click="toggleLanguage">
+        {{ english ? "中文" : "English" }}
+      </button>
+      <h1>{{ t("企业连接控制台") }}</h1>
+      <p>{{ t("使用企业身份管理 Agent 与业务系统的访问权限。") }}</p>
+      <a href="/auth/login">{{ t("通过 Casdoor 登录 →") }}</a>
       <details>
-        <summary>本地试点登录</summary>
+        <summary>{{ t("本地试点登录") }}</summary>
         <input
           v-model="token"
           type="password"
-          placeholder="输入角色密钥"
+          :placeholder="t('输入角色密钥')"
           autocomplete="off"
           required
-        /><button :disabled="busy">进入控制台</button>
+        /><button :disabled="busy">{{ t("进入控制台") }}</button>
       </details>
       <p class="error">{{ error }}</p>
     </form>
   </main>
   <template v-else>
     <aside>
-      <b class="brand">EAC</b><small>企业连接与治理</small>
+      <b class="brand">EAC</b><small>{{ t("企业连接与治理") }}</small>
       <nav>
         <button
           v-for="tab in tabs"
@@ -285,28 +295,31 @@ onMounted(() => {
             error = '';
           "
         >
-          {{ tab }}
+          {{ t(tab) }}
         </button>
       </nav>
-      <small>V0.1 · 单企业试点</small>
+      <small>V0.2 · Standard</small>
     </aside>
     <main class="workspace">
       <header>
-        <h1>{{ page }}</h1>
+        <button type="button" @click="toggleLanguage">
+          {{ english ? "中文" : "English" }}
+        </button>
+        <h1>{{ t(page) }}</h1>
         <span
-          >{{ titles[data.actor.Role] }} ·
+          >{{ t(titles[data.actor.Role] ?? "") }} ·
           {{ data.connector.Environment }}</span
-        ><button @click="run(load)">刷新</button
-        ><button @click="logout">退出</button>
+        ><button @click="run(load)">{{ t("刷新") }}</button
+        ><button @click="logout">{{ t("退出") }}</button>
       </header>
       <p v-if="error" class="error">{{ error }}</p>
       <p v-if="note">{{ note }}</p>
       <article v-if="secret">
-        仅展示一次，请安全保存 <code>{{ secret }}</code>
-        <button @click="secret = ''">关闭</button>
+        {{ t("仅展示一次，请安全保存") }} <code>{{ secret }}</code>
+        <button @click="secret = ''">{{ t("关闭") }}</button>
       </article>
       <label v-if="page !== '工作台' && page !== '审计记录'"
-        >操作原因 <input v-model="reason" maxlength="160"
+        >{{ t("操作原因") }} <input v-model="reason" maxlength="160"
       /></label>
       <template v-if="page === '工作台'">
         <div class="cards">
@@ -318,11 +331,11 @@ onMounted(() => {
               待审核: pending,
             }"
           >
-            {{ k }}<strong>{{ n }}</strong>
+            {{ t(k) }}<strong>{{ n }}</strong>
           </article>
         </div>
         <article>
-          <h2>调用结果</h2>
+          <h2>{{ t("调用结果") }}</h2>
           <div class="cards">
             <div
               v-for="(n, k) in {
@@ -332,17 +345,18 @@ onMounted(() => {
                 待对账: data.metrics.unknown,
               }"
             >
-              {{ k }}<strong>{{ n }}</strong>
+              {{ t(k) }}<strong>{{ n }}</strong>
             </div>
           </div>
         </article>
         <article>
-          <h2>工单连接器 · {{ data.connector.Zone }}</h2>
+          <h2>{{ t("工单连接器") }} · {{ data.connector.Zone }}</h2>
           <p>{{ data.connector.Endpoint }} · GET /tickets · POST /tickets</p>
           <p v-for="(a, id) in data.accounts">
-            {{ id }} / {{ a.project }} · {{ a.write ? "允许写入" : "只读" }}
+            {{ id }} / {{ a.project }} ·
+            {{ a.write ? t("允许写入") : t("只读") }}
             <button v-if="role === 'reviewer'" @click="probe(id)">
-              只读探测
+              {{ t("只读探测") }}
             </button>
           </p>
         </article>
@@ -360,24 +374,34 @@ onMounted(() => {
             })
           "
         >
-          <input v-model="system.Code" required placeholder="系统编号" /><input
-            v-model="system.Name"
-            placeholder="系统名称"
+          <input
+            v-model="system.Code"
             required
-          /><input v-model="system.Owner" required placeholder="负责人" /><input
+            :placeholder="t('系统编号')"
+          /><input
+            v-model="system.Name"
+            :placeholder="t('系统名称')"
+            required
+          /><input
+            v-model="system.Owner"
+            required
+            :placeholder="t('负责人')"
+          /><input
             v-model="system.Category"
             required
-            placeholder="分类"
-          /><button>登记系统</button>
+            :placeholder="t('分类')"
+          /><button>{{ t("登记系统") }}</button>
         </form>
         <input
           v-model="filter"
           @input="offset = 0"
-          placeholder="搜索编号、名称或负责人"
+          :placeholder="t('搜索编号、名称或负责人')"
         />
-        <button :disabled="!offset" @click="offset -= 10">上一页</button>
+        <button :disabled="!offset" @click="offset -= 10">
+          {{ t("上一页") }}
+        </button>
         <button :disabled="offset + 10 >= systems.length" @click="offset += 10">
-          下一页
+          {{ t("下一页") }}
         </button>
         <article v-for="x in systems.slice(offset, offset + 10)">
           <b>{{ x.Name }} · {{ x.Code }}</b> / {{ x.Category }} /
@@ -386,7 +410,7 @@ onMounted(() => {
             v-if="role === 'operator'"
             @click="toggle('system/' + x.Code)"
           >
-            {{ s.Blocked["system/" + x.Code] ? "恢复" : "停用" }}
+            {{ s.Blocked["system/" + x.Code] ? t("恢复") : t("停用") }}
           </button>
         </article>
       </template>
@@ -395,7 +419,11 @@ onMounted(() => {
           v-if="role === 'operator'"
           @submit.prevent="command('invite', deviceId, { Device: device })"
         >
-          <input v-model="deviceId" placeholder="实例 ID" required /><input
+          <input
+            v-model="deviceId"
+            :placeholder="t('实例 ID')"
+            required
+          /><input
             v-for="(label, k) in {
               Agent: 'Agent 编号',
               App: '应用',
@@ -406,8 +434,12 @@ onMounted(() => {
               Subject: '可选 sub',
             }"
             v-model="device[k]"
-            :placeholder="label"
-          /><button>生成邀请</button>
+            :placeholder="t(label)"
+          /><label
+            ><input type="checkbox" v-model="device.RequireProof" />{{
+              t("启用持有证明")
+            }}</label
+          ><button>{{ t("生成邀请") }}</button>
         </form>
         <article v-for="(x, id) in s.Devices">
           <b>{{ id }} · {{ x.Agent }}</b> / {{ x.App }} / {{ x.Owner }} /
@@ -415,20 +447,21 @@ onMounted(() => {
           <p>
             {{
               s.Blocked["device/" + id]
-                ? "已停用"
+                ? t("已停用")
                 : x.Credential.Expiry
-                  ? "API Key 到期 " +
+                  ? t("API Key 到期") +
+                    " " +
                     new Date(x.Credential.Expiry * 1000).toLocaleString()
-                  : "待注册或密钥已撤销"
+                  : t("待注册或密钥已撤销")
             }}
           </p>
           <template v-if="role === 'operator'"
             ><button @click="toggle('device/' + id)">
-              {{ s.Blocked["device/" + id] ? "恢复" : "停用" }}
+              {{ s.Blocked["device/" + id] ? t("恢复") : t("停用") }}
             </button>
-            <button @click="command('rotate', id)">轮换</button>
+            <button @click="command('rotate', id)">{{ t("轮换") }}</button>
             <button @click="command('revokeKey', id)">
-              吊销 API Key
+              {{ t("吊销 API Key") }}
             </button></template
           >
         </article>
@@ -439,46 +472,55 @@ onMounted(() => {
           @submit.prevent="command('candidate', '', { Manifest: manifest })"
         >
           <select required v-model="manifest.System">
-            <option value="">关联系统</option>
+            <option value="">{{ t("关联系统") }}</option>
             <option v-for="x in s.Systems">{{ x.Code }}</option></select
           ><input
             v-model="manifest.Service"
-            placeholder="服务"
+            :placeholder="t('服务')"
             required
-          /><input v-model="manifest.Tool" placeholder="工具" required /><select
-            v-model="manifest.Operation"
-          >
-            <option value="list">R0 查询</option>
-            <option value="create">R1 创建</option></select
+          /><input
+            v-model="manifest.Tool"
+            :placeholder="t('工具')"
+            required
+          /><select v-model="manifest.Operation">
+            <option value="list">{{ t("R0 查询") }}</option>
+            <option value="create">{{ t("R1 创建") }}</option>
+            <option value="submit">{{ t("R2 审批提交") }}</option></select
           ><input
             v-model="manifest.Description"
-            placeholder="工具描述"
+            :placeholder="t('工具描述')"
             required
-          /><input v-model="manifest.Tag" placeholder="标签" /><button>
-            提交审核
+          /><input v-model="manifest.Tag" :placeholder="t('标签')" /><button>
+            {{ t("提交审核") }}
           </button>
         </form>
         <article v-for="r in s.Releases">
           <b>{{ r.Service }} / {{ r.Tool }} · {{ r.Operation }}</b>
-          <em>{{ active(r) ? "已激活" : labels[r.Status] }}</em>
+          <em>{{
+            active(r) ? t("已激活") : t(labels[r.Status] ?? r.Status)
+          }}</em>
           <p>{{ r.System }} · {{ r.Description }} · {{ r.Author }}</p>
           <code>{{ r.ID }}</code>
           <details>
-            <summary>审核契约、目标和版本差异</summary>
+            <summary>{{ t("审核契约、目标和版本差异") }}</summary>
             <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
             <button
               v-if="role === 'author' || role === 'reviewer'"
               @click="testRelease(r)"
             >
-              模拟测试
+              {{ t("模拟测试") }}
             </button>
           </details>
           <template v-if="role === 'reviewer' && r.Status === 'pending'"
-            ><button @click="command('approve', r.ID)">批准</button>
-            <button @click="command('reject', r.ID)">拒绝</button></template
+            ><button @click="command('approve', r.ID)">{{ t("批准") }}</button>
+            <button @click="command('reject', r.ID)">
+              {{ t("拒绝") }}
+            </button></template
           >
           <template v-if="role === 'operator' && r.Status === 'approved'"
-            ><button @click="command('activate', r.ID)">激活此版本</button>
+            ><button @click="command('activate', r.ID)">
+              {{ t("激活此版本") }}
+            </button>
             <button
               v-for="key in [
                 'service/' + r.Service,
@@ -486,10 +528,12 @@ onMounted(() => {
               ]"
               @click="toggle(key)"
             >
-              {{ s.Blocked[key] ? "恢复" : "停用" }} {{ key }}
+              {{ s.Blocked[key] ? t("恢复") : t("停用") }} {{ key }}
             </button></template
           >
-          <button v-if="active(r)" @click="copy(r)">复制接入示例</button>
+          <button v-if="active(r)" @click="copy(r)">
+            {{ t("复制接入示例") }}
+          </button>
         </article>
       </template>
       <template v-if="page === '服务订阅'">
@@ -505,46 +549,48 @@ onMounted(() => {
               run(load);
             "
           >
-            <option value="">选择实例</option>
+            <option value="">{{ t("选择实例") }}</option>
             <option v-for="(_, id) in s.Devices">{{ id }}</option></select
           ><select required v-model="grant.Release">
-            <option value="">生效能力</option>
+            <option value="">{{ t("生效能力") }}</option>
             <option
               v-for="r in Object.values(s.Releases).filter(
                 (x) =>
                   data?.portal[x.ID] &&
-                  (role !== 'user' || x.Operation === 'list'),
+                  (role !== 'user' || x.Operation !== 'create'),
               )"
               :value="r.ID"
             >
               {{ r.Service }} / {{ r.Tool }}
             </option></select
           ><select required v-model="grant.Account">
-            <option value="">业务账号</option>
+            <option value="">{{ t("业务账号") }}</option>
             <option v-for="(_, id) in data.accounts">{{ id }}</option></select
           ><select v-model="grant.Action">
-            <option value="both">发现和调用</option>
-            <option value="discover">仅发现</option>
-            <option value="invoke">仅调用</option></select
+            <option value="both">{{ t("发现和调用") }}</option>
+            <option value="discover">{{ t("仅发现") }}</option>
+            <option value="invoke">{{ t("仅调用") }}</option></select
           ><label v-if="role === 'author'"
-            ><input type="checkbox" v-model="grant.Deny" />禁止</label
+            ><input type="checkbox" v-model="grant.Deny" />{{
+              t("禁止")
+            }}</label
           ><button>
-            {{ role === "user" ? "申请只读委托" : "申请订阅" }} · 24h
+            {{ role === "user" ? t("申请委托") : t("申请订阅") }} · 24h
           </button>
         </form>
         <article v-if="grant.Instance">
-          <h2>实例目录 · {{ grant.Instance }}</h2>
+          <h2>{{ t("实例目录") }} · {{ grant.Instance }}</h2>
           <p v-for="(item, id) in data.portal">
             {{ s.Releases[id]?.Service }} / {{ s.Releases[id]?.Tool }} ·
             {{
               item.status === "available"
-                ? "可申请"
+                ? t("可申请")
                 : item.status === "pending"
-                  ? "申请中"
-                  : "已订阅"
+                  ? t("申请中")
+                  : t("已订阅")
             }}
-            · {{ item.discover ? "可发现" : "不可发现" }} ·
-            {{ item.invoke ? "可调用" : "不可调用" }}
+            · {{ item.discover ? t("可发现") : t("不可发现") }} ·
+            {{ item.invoke ? t("可调用") : t("不可调用") }}
           </p>
         </article>
         <article v-for="(g, id) in s.Grants">
@@ -552,31 +598,34 @@ onMounted(() => {
             >{{ g.Instance }} → {{ s.Releases[g.Release]?.Service }} /
             {{ s.Releases[g.Release]?.Tool }}</b
           >
-          <em>{{ labels[g.Status] }}</em>
+          <em>{{ t(labels[g.Status] ?? g.Status) }}</em>
           <p>
-            {{ g.Author }} · {{ g.Account }} · {{ g.Deny ? "禁止" : "允许" }}
-            {{ g.Action }} · {{ new Date(g.Expires * 1000).toLocaleString() }}
+            {{ g.Author }} · {{ g.Account }} ·
+            {{ g.Deny ? t("禁止") : t("允许") }} {{ g.Action }} ·
+            {{ new Date(g.Expires * 1000).toLocaleString() }}
           </p>
           <template v-if="role === 'reviewer' && g.Status === 'pending'"
-            ><button @click="command('grant', id)">批准</button>
-            <button @click="command('refuse', id)">拒绝</button></template
+            ><button @click="command('grant', id)">{{ t("批准") }}</button>
+            <button @click="command('refuse', id)">
+              {{ t("拒绝") }}
+            </button></template
           ><button v-if="role === 'operator'" @click="command('revoke', id)">
-            撤销</button
+            {{ t("撤销") }}</button
           ><button v-if="role === 'user'" @click="command('withdraw', id)">
-            收回委托
+            {{ t("收回委托") }}
           </button>
         </article>
       </template>
-      <template v-if="page === '审计记录'"
-        ><article v-for="e in events">
-          <b>{{ e.action }} · {{ e.actor }}</b>
-          <small>{{ e.at }}</small><code>{{ e.target }}</code>
-          <details>
-            <summary>查看审计详情</summary>
-            {{ e.detail }}
-          </details>
-        </article></template
-      >
-    </main>
-  </template>
+      <Standard
+        :policies="s.Policies ?? {}"
+        v-if="['审批与任务', '审计记录', '工作台', '标准工具'].includes(page)"
+        :key="page + data.actor.ID + generation"
+        :actor="data.actor"
+        :page="page"
+        :api="request"
+        :reason="reason"
+        :version="s.Version"
+        @refresh="run(load)"
+      /></main
+  ></template>
 </template>

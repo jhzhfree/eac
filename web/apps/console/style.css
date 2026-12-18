@@ -225,3 +225,35 @@ pre {
 .workspace > p {
   overflow-wrap: anywhere;
 }
+.counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.counters span {
+  background: #eef5f8;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+aside {
+  overflow: auto;
+}
+button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 850px) {
+  nav button {
+    white-space: nowrap;
+  }
+  form > * {
+    min-width: 0;
+  }
+  .workspace {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  button {
+    min-height: 44px;
+  }
+}

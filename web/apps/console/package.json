@@ -10,7 +10,7 @@
     "prettier": "3.10.3"
   },
   "scripts": {
-    "build": "vue-tsc --noEmit && vite build"
+    "build": "node check-i18n.mjs && vue-tsc --noEmit && vite build"
   },
   "type": "module"
 }
