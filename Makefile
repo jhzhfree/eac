@@ -30,3 +30,7 @@ standard-integration:
 .PHONY: enterprise-sdk
 enterprise-sdk:
 	EAC_TEST_SDK=1 $(MAKE) pilot-test
+
+.PHONY: enterprise-test
+enterprise-test:
+	EAC_TEST_ENTERPRISE=1 EAC_TEST_JAVA=1 $(MAKE) enterprise-sdk

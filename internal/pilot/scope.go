@@ -25,7 +25,7 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 		return c.System.Code == scope
 	case "candidate":
 		return c.Manifest.System == scope
-	case "approve", "reject", "activate":
+	case "approve", "reject", "activate", "canary":
 		return s.Releases[c.ID].System == scope
 	case "delegate", "subscribe":
 		return s.Releases[c.Grant.Release].System == scope
@@ -54,6 +54,7 @@ func (a *App) filter(s *State, u Actor) {
 	for k, id := range s.Active {
 		if s.Releases[id].System != scope {
 			delete(s.Active, k)
+			delete(s.Canaries, k)
 		}
 	}
 	for k, g := range s.Grants {

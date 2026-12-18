@@ -24,9 +24,10 @@ func (a *App) review(s State, r Release) M {
 }
 func (a *App) portal(s State, id, delegate string) M {
 	rows := M{}
-	for key, rid := range s.Active {
+	for key := range s.Active {
+		rid := s.route(key, id)
 		r := s.Releases[rid]
-		if !s.live(r) || !a.current(&s, r) {
+		if !s.live(r, id) || !a.current(&s, r) {
 			continue
 		}
 		now := time.Now().Unix()

@@ -64,7 +64,7 @@ type PolicyVersion struct {
 
 func (a *App) preview(s State, u Actor, c Command) M {
 	key := c.ID
-	r := s.Releases[s.Active[key]]
+	r := s.Releases[s.route(key, c.Grant.Instance)]
 	if scope := a.scope(u); scope != "" && scope != r.System {
 		return M{"allow": false, "reason": "SYSTEM_SCOPE"}
 	}
@@ -74,7 +74,7 @@ func (a *App) preview(s State, u Actor, c Command) M {
 	}
 	_, gid, _, ok := s.permit(c.Grant.Instance, key, action, c.Grant.Delegate, time.Now().Unix())
 	reason := "NO_EFFECTIVE_GRANT"
-	if !s.live(r) || !a.current(&s, r) {
+	if !s.live(r, c.Grant.Instance) || !a.current(&s, r) {
 		ok = false
 		reason = "INACTIVE_RELEASE"
 	} else if ok {

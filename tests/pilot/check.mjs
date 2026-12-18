@@ -251,7 +251,58 @@ const revised = (
 ).id;
 await cmd(op, "activate", revised, {}, 403);
 assert.equal((await api(tokens.a, catalog)).length, 1);
-await cmd(reviewer, "approve", revised);
+if (env.EAC_TEST_ENTERPRISE === "1") {
+    const cohort = { Grant: { Instance: "pilot-a" } };
+    await cmd(op, "canary", revised, cohort, 403);
+    await cmd(reviewer, "approve", revised);
+    await cmd(op, "canary", revised, cohort);
+    assert.equal((await api(tokens.a, catalog)).length, 0);
+    const { id } = await cmd(author, "subscribe", "", {
+        Grant: {
+            Instance: "pilot-a",
+            Release: revised,
+            Account: "teamA",
+            Action: "both",
+            Expires: Math.floor(Date.now() / 1000) + 300,
+        },
+    });
+    await cmd(reviewer, "grant", id);
+    const revision = async (token) =>
+        (await api(token, catalog))[0]._meta["eac/revision"];
+    assert.equal(await revision(tokens.a), revised);
+    assert.equal(await revision(tokens.b), releases.list);
+    for (const protocolVersion of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
+        const rpc = (method, params) =>
+            api(tokens.a, "/mcp/" + name, {
+                id: 1,
+                jsonrpc: "2.0",
+                method,
+                params,
+            });
+        assert.equal(
+            (await rpc("initialize", { protocolVersion })).result
+                .protocolVersion,
+            protocolVersion,
+        );
+        assert.equal(
+            (await rpc("tools/list", {})).result.tools[0]._meta["eac/revision"],
+            revised,
+        );
+        assert.equal(
+            (await rpc("tools/call", { name: "list", arguments: {} })).result
+                .isError,
+            false,
+        );
+    }
+    await cmd(op, "block", "service/" + name);
+    await api(tokens.a, read, {}, 403);
+    await api(tokens.b, read, {}, 403);
+    await cmd(op, "unblock", "service/" + name);
+    await cmd(op, "canary", releases.list, cohort);
+    assert.equal(await revision(tokens.a), releases.list);
+    await cmd(op, "revoke", id);
+    console.log("PASS canary isolation, MCP negotiation, stop and rollback");
+} else await cmd(reviewer, "approve", revised);
 await cmd(op, "activate", revised);
 assert.equal((await api(tokens.a, catalog)).length, 0);
 await cmd(op, "activate", releases.list);

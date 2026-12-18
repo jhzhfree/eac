@@ -43,6 +43,7 @@ type State struct {
 	Systems   map[string]System
 	Devices   map[string]Device
 	Releases  map[string]Release
+	Canaries  map[string]map[string]string `json:"canaries,omitempty"`
 	Active    map[string]string
 	Grants    map[string]Subscription
 	Blocked   map[string]bool
@@ -102,12 +103,18 @@ func (m Manifest) key() string { return m.Service + "/" + m.Tool }
 func (d Device) ready() bool {
 	return d.Credential.PublicKey != "" && d.Credential.Challenge == "" && d.Credential.KeyHash != ""
 }
-func (s State) live(r Release) bool {
-	return r.Status == "approved" && s.Active[r.key()] == r.ID && !s.Blocked["system/"+r.System] && !s.Blocked["service/"+r.Service] && !s.Blocked["tool/"+r.key()]
+func (s State) route(key, instance string) string {
+	if rev := s.Canaries[key][instance]; rev != "" {
+		return rev
+	}
+	return s.Active[key]
+}
+func (s State) live(r Release, instance string) bool {
+	return r.Status == "approved" && s.route(r.key(), instance) == r.ID && !s.Blocked["system/"+r.System] && !s.Blocked["service/"+r.Service] && !s.Blocked["tool/"+r.key()]
 }
 func (s State) permit(id, key, action, delegate string, now int64) (Release, string, Grant, bool) {
-	r := s.Releases[s.Active[key]]
-	if !s.Devices[id].ready() || s.Blocked["device/"+id] || !s.live(r) {
+	r := s.Releases[s.route(key, id)]
+	if !s.Devices[id].ready() || s.Blocked["device/"+id] || !s.live(r, id) {
 		return Release{}, "", Grant{}, false
 	}
 	found := ""
@@ -156,7 +163,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 		return nil, unavailable
 	}
 	var seq int64
-	if e = tx.QueryRow(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4) RETURNING seq", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"]}).Scan(&seq); e != nil || tx.Commit(ctx) != nil {
+	if e = tx.QueryRow(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4) RETURNING seq", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}).Scan(&seq); e != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable
 	}
 	result["version"] = s.Version
@@ -166,7 +173,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 
 var roles = map[string]string{
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
-	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator",
+	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator", "canary": "operator",
 	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
 	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
 }
@@ -255,6 +262,26 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 			return nil, denied
 		}
 		s.Active[r.key()] = id
+		delete(s.Canaries, r.key())
+	case "canary":
+		instance := c.Grant.Instance
+		key := r.key()
+		base := s.Releases[s.Active[key]]
+		if r.Status != "approved" || base.ID == "" || base.Operation != r.Operation || !a.current(s, r) || !s.Devices[instance].ready() {
+			return nil, denied
+		}
+		if s.Canaries == nil {
+			s.Canaries = map[string]map[string]string{}
+		}
+		if s.Canaries[key] == nil {
+			s.Canaries[key] = map[string]string{}
+		}
+		if id == base.ID {
+			delete(s.Canaries[key], instance)
+		} else {
+			s.Canaries[key][instance] = id
+		}
+		out["instance"] = instance
 	case "invite":
 		x := c.Device
 		if !valid(id, x.Agent, x.Platform, x.App, x.Organization) || x.Owner == "" || d.App != "" || (x.Client == "") != (x.Subject == "") {
@@ -329,7 +356,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if rel.Operation == "submit" && !s.Devices[x.Instance].RequireProof {
 			return nil, denied
 		}
-		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {
+		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel, x.Instance) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {
 			return nil, invalid
 		}
 		if c.Action == "delegate" {
@@ -357,7 +384,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 			}
 			g.Status = "refused"
 			if c.Action == "grant" {
-				if !s.live(s.Releases[g.Release]) || g.Expires <= now.Unix() {
+				if !s.live(s.Releases[g.Release], g.Instance) || g.Expires <= now.Unix() {
 					return nil, denied
 				}
 				g.Status = "approved"

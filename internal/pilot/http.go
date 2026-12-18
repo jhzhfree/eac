@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -323,7 +324,7 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 			}
 		}
 		if !skip {
-			items = append(items, M{"name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}})
+			items = append(items, M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i]["name"].(string) < items[j]["name"].(string) })
@@ -345,6 +346,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	var x Result
 	switch r.Pattern {
 	case "GET /v1/catalog/{service}":
+		w.Header().Set("X-EAC-Version", strconv.Itoa(s.Version))
 		write(w, 200, a.catalog(s, p, service, r.URL.Query()))
 		return
 	case "GET /v1/results/{id}":
@@ -422,7 +424,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
 			version = init.ProtocolVersion
 		}
-		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.2.0"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.3.0"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
 	case "ping":
 		reply["result"] = M{}
 	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
