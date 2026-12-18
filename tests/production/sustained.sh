@@ -74,10 +74,11 @@ if [ "$network" = 1 ]; then
     start_nodes
     set -- -e EAC_NETWORK_BENCH=1 -e EAC_BENCH_SCHEMA -v "$root/load:/tls:ro" -v "$root/pin:/pin:ro" "$runner" /pin "$driver" /bench
 fi
+echo "rolling_pace=${EAC_PACE:-0}"
 rc=0
 docker run --rm --network "$id" --name "$id-load" -v "$root/bench:/bench:ro" \
     -e EAC_TEST_DATABASE -e EAC_TEST_REDIS -e EAC_CAPACITY=1 -e EAC_WARM_SECONDS -e EAC_RUN_SECONDS \
-    -e EAC_RPS -e EAC_CATCHUP_RPS -e GOMAXPROCS=1 -e GOGC=200 "$@" -test.timeout=130m -test.v \
-    -test.run '^TestReplicaTraffic$' || rc=$?
+    -e EAC_RPS -e EAC_CATCHUP_RPS -e EAC_PACE -e GOMAXPROCS=1 -e GOGC=200 "$@" -test.timeout=130m -test.v \
+    -test.run '^(TestReplicaTraffic|TestSnapshotQueue)$' || rc=$?
 sql -c "SELECT wal_write,wal_sync,wal_write_time,wal_sync_time FROM pg_stat_wal"
 exit "$rc"

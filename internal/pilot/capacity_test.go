@@ -19,6 +19,7 @@ import (
 
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
+	eac "github.com/jhzhfree/eac/sdk/go"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -195,6 +196,16 @@ func TestReplicaTraffic(t *testing.T) {
 		if catchup != 0 && catchup <= rps {
 			t.Fatal("catch-up rate must exceed offered rate")
 		}
+		var pacer *eac.Pacer
+		if os.Getenv("EAC_PACE") == "1" {
+			if catchup != 0 || rps > 315 {
+				t.Fatal("paced profile requires <=315 RPS and no catch-up override")
+			}
+			pacer, e = eac.NewPacer(eac.Window{Duration: 10 * time.Millisecond, Limit: 4}, eac.Window{Duration: 100 * time.Millisecond, Limit: 37}, eac.Window{Duration: time.Second, Limit: 316})
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
 		successes := 0
 		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
 			count := seconds * rps
@@ -209,6 +220,15 @@ func TestReplicaTraffic(t *testing.T) {
 				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
 				time.Sleep(time.Until(clock.target(due)))
 				clock.sent(time.Now())
+				if pacer != nil {
+					budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+					err := pacer.Wait(budget)
+					cancel()
+					if err != nil {
+						samples[i].status = -3
+						continue
+					}
+				}
 				select {
 				case sem <- struct{}{}:
 				default:
@@ -265,6 +285,11 @@ func TestReplicaTraffic(t *testing.T) {
 		}
 		// Check the ledger independently of the HTTP responses. Each successful
 		// read must have exactly one reservation and one completion event.
+		// Fresh schemas can lack statistics until autovacuum runs. Keep the
+		// evidence join out of the timed interval and avoid quadratic plans.
+		if _, err := db.Exec(ctx, "ANALYZE events; ANALYZE calls"); err != nil {
+			t.Fatal(err)
+		}
 		var completed, paired int
 		err := db.QueryRow(ctx, `WITH evidence AS (
           SELECT target FROM events WHERE action IN ('authorized','result')
