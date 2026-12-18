@@ -2,6 +2,12 @@
 
 [产品总体技术规划](docs/EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](docs/EAC_02_详细软件设计_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md) · [源码核查](docs/EAC_04_开源源码核查与选型验证_V2.3.md)
 
+## P4 · V1.0 RC 生产交付
+
+[部署、升级与恢复手册](docs/P4-production.md) · [验收记录与上线阻塞项](docs/P4-evidence.md) · [生产模板](deploy/production)
+
+使用 `make package` 构建当前 Git 提交，运行 `make production-check` 复核应用制品。配套服务另行扫描。当前基础镜像安全检查和正式容量验收尚未通过，暂不放行正式版。
+
 ## P3 · V0.3 Enterprise
 
 [部署、实测兼容矩阵与验收记录](docs/P3-enterprise.md) · [Go SDK](sdk/go) · [Python SDK](sdk/python) · [分区 Worker](cmd/worker)
