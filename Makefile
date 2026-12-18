@@ -92,3 +92,11 @@ cluster-test:
 .PHONY: infrastructure-check
 infrastructure-check:
 	sh deploy/production/images.sh
+
+.PHONY: candidate-images
+candidate-images:
+	sh deploy/production/infra/build.sh
+
+.PHONY: candidate-test
+candidate-test:
+	sh tests/production/candidates.sh

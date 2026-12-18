@@ -1,0 +1,39 @@
+FROM bash:5.3@sha256:86e6fc84d9b6aee1501da6eeaf3b5c89b7c3dc2b57de12fa4c642d02f8b66fd1 AS shell
+FROM postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325 AS pg
+# Keep the upstream ELF dependencies and APK inventory. No root bootstrap.
+RUN set -eu; deps="$(apk --no-network info -R .postgresql-rundeps | tail -n +2 | grep -v '^bash$')"; \
+    apk --no-network add alpine-baselayout-data $deps; \
+    rm /usr/local/bin/gosu /usr/local/bin/docker-entrypoint.sh; \
+    apk --no-network del --no-scripts alpine-baselayout busybox .postgresql-rundeps
+COPY --from=shell /usr/local/bin/bash /bin/sh
+FROM scratch AS postgres
+COPY --from=pg / /
+ENV PGDATA=/var/lib/postgresql/data PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+USER 70:70
+STOPSIGNAL SIGINT
+ENTRYPOINT ["/usr/local/bin/postgres"]
+
+FROM redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe AS cache
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS libs
+RUN apk --no-network add alpine-baselayout-data libssl3 libcrypto3 && \
+    apk --no-network del --no-scripts alpine-baselayout busybox
+FROM scratch AS redis
+COPY --from=libs / /
+COPY --from=cache /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
+COPY --from=cache --chown=999:1000 /data /data
+WORKDIR /data
+USER 999:1000
+ENTRYPOINT ["/usr/local/bin/redis-server"]
+
+FROM casbin/casdoor:v4.37.0@sha256:b4b23adefe0e32cc15367a9ff4a0eb4d7eb5871659ba1bf4770d840a702edaea AS upstream
+FROM scratch AS casdoor
+COPY --from=upstream /web/build /web/build
+COPY --from=upstream /swagger /swagger
+COPY --from=upstream /LICENSE /LICENSE
+COPY --from=upstream /ee/LICENSE /ee/LICENSE
+COPY --from=upstream /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=upstream /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=upstream --chown=1000:1000 /logs /logs
+COPY --chmod=0555 server /server
+USER 1000:1000
+ENTRYPOINT ["/server"]
