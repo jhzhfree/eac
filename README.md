@@ -2,6 +2,12 @@
 
 [产品总体技术规划](docs/EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](docs/EAC_02_详细软件设计_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md) · [源码核查](docs/EAC_04_开源源码核查与选型验证_V2.3.md)
 
+## P2 · V0.2 Standard
+
+[操作手册与功能验收记录](docs/P2-standard.md) · [标准能力测试](tests/standard)
+
+在独立开发环境运行 `make standard` 启动增强版 Compose 服务，运行 `make standard-test` 验证受控写入、委托撤回、MCP 资源、策略、审计和结果下载。测试会修改部署级策略并写入本地工单。移动端和断连恢复的复测方法见手册。外部企业系统验收单列。
+
 ## P1 · V0.1 单企业试点
 
 [试点操作手册](docs/P1-pilot.md) · [55 项功能范围与验收证据](docs/P1-acceptance.md)
