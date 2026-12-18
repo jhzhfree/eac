@@ -177,15 +177,24 @@ func TestReplicaTraffic(t *testing.T) {
 			return v
 		}
 		rps := duration("EAC_RPS", 300)
+		catchup := duration("EAC_CATCHUP_RPS", 0)
+		if catchup != 0 && catchup <= rps {
+			t.Fatal("catch-up rate must exceed offered rate")
+		}
 		successes := 0
 		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
 			count := seconds * rps
 			samples := make([]sample, count)
 			sem := make(chan struct{}, 128)
+			var clock catchupClock
+			if catchup > 0 {
+				clock.interval = time.Second / time.Duration(catchup)
+			}
 			start := time.Now()
 			for i := range count {
 				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
-				time.Sleep(time.Until(due))
+				time.Sleep(time.Until(clock.target(due)))
+				clock.sent(time.Now())
 				select {
 				case sem <- struct{}{}:
 				default:
@@ -197,7 +206,9 @@ func TestReplicaTraffic(t *testing.T) {
 					defer func() { <-sem }()
 					var stages stageTimes
 					late := time.Since(due)
-					status, data, platform := call(ctx, i, "/v1/call/desk/list", "{}", &stages)
+					reqCtx, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+					defer cancel()
+					status, data, platform := call(reqCtx, i, "/v1/call/desk/list", "{}", &stages)
 					stages[launchStage] = late
 					elapsed := time.Since(due)
 					if status == 200 {

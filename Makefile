@@ -100,3 +100,7 @@ candidate-images:
 .PHONY: candidate-test
 candidate-test:
 	sh tests/production/candidates.sh
+
+.PHONY: sustained-test
+sustained-test:
+	sh tests/production/sustained.sh

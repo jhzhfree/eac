@@ -120,3 +120,52 @@ func TestStageTimings(t *testing.T) {
 		}
 	}
 }
+
+// Optional recovery from load-generator descheduling. The original due time
+// still determines every deadline and latency. Never pace on response times.
+type catchupClock struct {
+	interval time.Duration
+	next     time.Time
+}
+
+func (c *catchupClock) target(due time.Time) time.Time {
+	if c.next.After(due) {
+		return c.next
+	}
+	return due
+}
+func (c *catchupClock) sent(now time.Time) {
+	if c.interval == 0 {
+		return
+	}
+	// At most three overdue launches at once, then repay backlog at the
+	// configured catch-up rate. Allow for scheduler timer granularity.
+	floor := now.Add(-2 * c.interval)
+	if c.next.Before(floor) {
+		c.next = floor
+	}
+	c.next = c.next.Add(c.interval)
+}
+
+func TestCatchupClock(t *testing.T) {
+	start := time.Now()
+	late := start.Add(500 * time.Millisecond)
+	var raw catchupClock
+	raw.sent(late)
+	if raw.target(start) != start {
+		t.Fatal("raw pressure changed")
+	}
+	c := catchupClock{interval: time.Millisecond}
+	for range 3 {
+		if c.target(start).After(late) {
+			t.Fatal("burst allowance")
+		}
+		c.sent(late)
+	}
+	if !c.target(start).Equal(late.Add(time.Millisecond)) {
+		t.Fatal("unbounded backlog burst")
+	}
+	if !c.target(start.Add(time.Second)).Equal(start.Add(time.Second)) {
+		t.Fatal("early dispatch")
+	}
+}
