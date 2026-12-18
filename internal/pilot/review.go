@@ -9,8 +9,11 @@ import (
 // The pilot intentionally offers a finite set of operations, never an arbitrary URL executor.
 func (a *App) review(s State, r Release) M {
 	method, risk := "GET", "R0"
-	if r.Operation == "create" {
+	if r.Operation != "list" {
 		method, risk = "POST", "R1"
+		if r.Operation == "submit" {
+			risk = "R2"
+		}
 	}
 	previous := s.Releases[s.Active[r.key()]]
 	return M{"risk": risk, "method": method, "path": "/tickets", "input": schema(r.Operation),
@@ -56,7 +59,7 @@ func (a *App) validate(ctx context.Context, u Actor, id string, in Input) (M, er
 		return nil, invalid
 	}
 	sample := ticket.Item{ID: 1, Project: "sample", Requester: "sample", Title: "Sample ticket"}
-	if r.Operation == "create" {
+	if r.Operation != "list" {
 		sample.Title = in.Title
 	}
 	if a.event(ctx, u.ID, "validate", id, M{"mode": "mock", "schema": "passed"}) != nil {
@@ -75,7 +78,7 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	if !a.allowed(&s, u, c) {
 		return denied
 	}
-	if r := s.Releases[c.ID]; r.Operation != "create" {
+	if r := s.Releases[c.ID]; r.Operation == "list" {
 		return nil
 	} else if !a.current(&s, r) || r.Status != "pending" || r.Author == u.ID {
 		return denied

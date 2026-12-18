@@ -56,6 +56,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	StorageKey                                      string
 	auth                                            auth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
@@ -222,7 +223,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 				return nil, denied
 			}
 		}
-		if !valid(m.Service, m.Tool, m.System) || s.Systems[m.System].Code == "" || m.Description == "" || len(m.Description) > 240 || m.Operation != "list" && m.Operation != "create" || m.Operation == "create" && !a.Backend.Writes {
+		if !valid(m.Service, m.Tool, m.System) || s.Systems[m.System].Code == "" || m.Description == "" || len(m.Description) > 240 || risk(m.Operation) == "" || m.Operation != "list" && !a.Backend.Writes {
 			return nil, invalid
 		}
 		h := digest([]any{m, s.Systems[m.System], a.Backend.Fingerprint()})
@@ -316,11 +317,14 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		x := c.Grant
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
-		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation == "create" && !account.Write {
+		if rel.Operation == "submit" && !s.Devices[x.Instance].RequireProof {
+			return nil, denied
+		}
+		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {
 			return nil, invalid
 		}
 		if c.Action == "delegate" {
-			if rel.Operation != "list" || !valid(u.ID) || x.Deny {
+			if rel.Operation == "create" || !valid(u.ID) || x.Deny {
 				return nil, denied
 			}
 			x.Delegate = u.ID

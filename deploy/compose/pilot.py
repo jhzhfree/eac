@@ -8,7 +8,7 @@ os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
 env = Path(".env")
 data = dict(line.split("=", 1) for line in env.read_text().splitlines() if "=" in line)
-keys = ["TICKET_PASSWORD", "ACCOUNT_A", "ACCOUNT_B", "WEB_SECRET",
+keys = ["STORAGE","TICKET_PASSWORD", "ACCOUNT_A", "ACCOUNT_B", "WEB_SECRET",
         "AUTHOR", "REVIEWER", "OPERATOR", "AUDITOR", "USER", "CLIENT_A", "CLIENT_B"]
 with env.open("a") as file:
     for key in keys:

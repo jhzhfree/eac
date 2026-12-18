@@ -1,0 +1,265 @@
+package pilot
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5"
+	"github.com/jhzhfree/eac/internal/iam"
+	"time"
+)
+
+// StandardSchema adds job state to the existing single-enterprise ledger.
+const StandardSchema = `ALTER TABLE calls
+ ADD COLUMN IF NOT EXISTS sealed bytea,
+ ADD COLUMN IF NOT EXISTS expires timestamptz,
+ ADD COLUMN IF NOT EXISTS due timestamptz,
+ ADD COLUMN IF NOT EXISTS fence bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS reviewer text,
+ ADD COLUMN IF NOT EXISTS result_data bytea,
+ ADD COLUMN IF NOT EXISTS result_until timestamptz;
+ CREATE INDEX IF NOT EXISTS eac_pending ON calls(status,due) WHERE status IN ('QUEUED','LEASED','PENDING_APPROVAL','DISPATCHING');
+ CREATE INDEX IF NOT EXISTS eac_events_at ON events(at);`
+
+type envelope struct {
+	Principal                                                                Identity
+	Input                                                                    Input
+	Release, Grant, Policy, Account, Project, Tool, Owner, Applicant, System string
+}
+
+func (a *App) box() (cipher.AEAD, error) {
+	if len(a.StorageKey) < 32 {
+		return nil, unavailable
+	}
+	key := sha256.Sum256([]byte(a.StorageKey))
+	b, e := aes.NewCipher(key[:])
+	if e != nil {
+		return nil, e
+	}
+	return cipher.NewGCMWithRandomNonce(b)
+}
+func (a *App) seal(id string, v any) ([]byte, error) {
+	b, e := a.box()
+	if e != nil {
+		return nil, e
+	}
+	raw, e := json.Marshal(v)
+	if e != nil {
+		return nil, e
+	}
+	return b.Seal(nil, nil, raw, []byte(id)), nil
+}
+func (a *App) open(id string, blob []byte, v any) error {
+	b, e := a.box()
+	if e != nil {
+		return unavailable
+	}
+	raw, e := b.Open(nil, nil, blob, []byte(id))
+	if e != nil || json.Unmarshal(raw, v) != nil {
+		return unavailable
+	}
+	return nil
+}
+func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid string, in Input, hash string) (Result, error) {
+	var out Result
+	if r.Operation == "submit" && !s.Devices[p.ID].RequireProof {
+		return out, denied
+	}
+	sub := s.Grants[gid]
+	id := iam.ID()
+	j := envelope{p, in, r.ID, gid, s.PolicyID, sub.Account, a.Accounts[sub.Account].Project, r.key(), s.Devices[p.ID].Owner, sub.Author, r.System}
+	blob, e := a.seal(id, j)
+	if e != nil {
+		return out, unavailable
+	}
+	status := "QUEUED"
+	if r.Operation == "submit" {
+		status = "PENDING_APPROVAL"
+	}
+	tx, e := a.DB.Begin(ctx)
+	if e != nil {
+		return out, unavailable
+	}
+	defer tx.Rollback(ctx)
+	var saved string
+	e = tx.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status,sealed,expires,due)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,least(now()+interval '10 minutes',to_timestamp($10)),now())
+ ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until)).Scan(&out.ID, &out.Status, &saved, &out.Receipt)
+	if e != nil {
+		return Result{}, unavailable
+	}
+	if saved != hash {
+		return Result{}, mismatch
+	}
+	if out.ID == id {
+		_, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", p.ID, status, id, M{"revision": r.ID, "key": r.key(), "digest": hash, "delegate": p.Delegate, "account": sub.Account, "policy": s.PolicyID, "platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App})
+	}
+	if e != nil || tx.Commit(ctx) != nil {
+		return Result{}, unavailable
+	}
+	return out, nil
+}
+
+type decision struct{ ID, Digest, Action, Reason string }
+
+func (a *App) decide(ctx context.Context, u Actor, c decision) error {
+	if len(c.Reason) == 0 || len(c.Reason) > 160 {
+		return invalid
+	}
+	tx, e := a.DB.Begin(ctx)
+	if e != nil {
+		return unavailable
+	}
+	defer tx.Rollback(ctx)
+	var blob []byte
+	var state, hash, reviewer string
+	var live bool
+	e = tx.QueryRow(ctx, "SELECT sealed,status,digest,coalesce(reviewer,''),coalesce(expires>now(),false) FROM calls WHERE id=$1 FOR UPDATE", c.ID).Scan(&blob, &state, &hash, &reviewer, &live)
+	if e != nil || hash != c.Digest {
+		return denied
+	}
+	var j envelope
+	if a.open(c.ID, blob, &j) != nil || a.scope(u) != "" && a.scope(u) != j.System {
+		return denied
+	}
+	next := ""
+	switch c.Action {
+	case "approve", "reject":
+		if u.Role != "reviewer" || u.ID == j.Applicant || u.ID == j.Principal.ID || u.ID == j.Principal.Delegate || u.ID == j.Owner {
+			return denied
+		}
+		next = "REJECTED"
+		if c.Action == "approve" {
+			next = "QUEUED"
+		}
+		if reviewer == u.ID && state == next {
+			return nil
+		}
+		if state != "PENDING_APPROVAL" || !live {
+			return conflict
+		}
+	case "cancel":
+		if u.Role != "operator" && u.ID != j.Applicant {
+			return denied
+		}
+		if state != "QUEUED" && state != "LEASED" && state != "PENDING_APPROVAL" {
+			return conflict
+		}
+		next = "CANCELLED"
+	default:
+		return invalid
+	}
+	_, e = tx.Exec(ctx, "UPDATE calls SET status=$2,reviewer=$3,due=now()+interval '2 seconds',fence=fence+1 WHERE id=$1", c.ID, next, u.ID)
+	if e != nil {
+		return unavailable
+	}
+	_, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", u.ID, c.Action, c.ID, M{"digest": hash, "reason": c.Reason, "status": next})
+	if e != nil || tx.Commit(ctx) != nil {
+		return unavailable
+	}
+	return nil
+}
+func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
+	rows, e := a.DB.Query(ctx, `SELECT id,status,digest,sealed,expires,coalesce(receipt,0),started FROM calls WHERE sealed IS NOT NULL ORDER BY (status='PENDING_APPROVAL') DESC, started DESC LIMIT 200`)
+	if e != nil {
+		return nil, unavailable
+	}
+	defer rows.Close()
+	out := []M{}
+	for rows.Next() {
+		var id, status, hash string
+		var blob []byte
+		var expiry, started time.Time
+		var receipt int64
+		var j envelope
+		if rows.Scan(&id, &status, &hash, &blob, &expiry, &receipt, &started) != nil || a.open(id, blob, &j) != nil {
+			return nil, unavailable
+		}
+		if a.scope(u) != "" && a.scope(u) != j.System || u.Role == "user" && j.Principal.Delegate != u.ID {
+			continue
+		}
+		m := M{"id": id, "status": status, "digest": hash, "expires": expiry, "started": started, "instance": j.Principal.ID, "delegate": j.Principal.Delegate, "owner": j.Owner, "applicant": j.Applicant, "tool": j.Tool, "revision": j.Release, "account": j.Account, "project": j.Project, "receipt": receipt, "risk": "R2"}
+		if j.Input.Key == "" {
+			m["risk"] = "R0"
+		}
+		if u.Role == "reviewer" || u.ID == j.Applicant {
+			m["title"] = j.Input.Title
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// RunJobs uses bounded contexts and never re-sends a write after the dispatch boundary.
+func (a *App) RunJobs(ctx context.Context) {
+	t := time.NewTicker(400 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			work, cancel := context.WithTimeout(ctx, 12*time.Second)
+			a.work(work)
+			cancel()
+		}
+	}
+}
+func (a *App) work(ctx context.Context) {
+	if _, e := a.DB.Exec(ctx, `UPDATE calls SET status=case when status='DISPATCHING' then 'UNKNOWN' else 'EXPIRED' end
+ WHERE (status='DISPATCHING' AND due<now()) OR (status IN ('PENDING_APPROVAL','QUEUED','LEASED') AND expires<=now());
+ UPDATE calls SET result_data=NULL WHERE result_data IS NOT NULL AND result_until<now();
+ UPDATE calls SET sealed=NULL WHERE sealed IS NOT NULL AND expires<now()-interval '24 hours' AND status NOT IN ('UNKNOWN','DISPATCHING')`); e != nil {
+		return
+	}
+	var id, reviewer string
+	var blob []byte
+	var fence int64
+	err := a.DB.QueryRow(ctx, `WITH picked AS (SELECT id FROM calls WHERE status IN ('QUEUED','LEASED') AND due<=now() AND expires>now() ORDER BY due FOR UPDATE SKIP LOCKED LIMIT 1)
+ UPDATE calls c SET status='LEASED',due=now()+interval '20 seconds',fence=fence+1 FROM picked WHERE picked.id=c.id RETURNING c.id,c.sealed,c.fence,coalesce(c.reviewer,'')`).Scan(&id, &blob, &fence, &reviewer)
+	if errors.Is(err, pgx.ErrNoRows) || err != nil {
+		return
+	}
+	var j envelope
+	if a.open(id, blob, &j) != nil {
+		return
+	}
+	s, e := a.state(ctx)
+	if e != nil {
+		return
+	}
+	p := j.Principal
+	r, gid, g, ok := s.permit(p.ID, j.Tool, "invoke", p.Delegate, time.Now().Unix())
+	valid := ok && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.Accounts[g.Account].Project == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
+	result := Result{ID: id, Status: "DENIED"}
+	if valid {
+		tag, e := a.DB.Exec(ctx, `UPDATE calls SET status='DISPATCHING',due=now()+interval '30 seconds' WHERE id=$1 AND status='LEASED' AND fence=$2 AND expires>now() AND due>now()`, id, fence)
+		if e != nil || tag.RowsAffected() != 1 {
+			return
+		}
+		who := p.ID
+		if p.Delegate != "" {
+			who = p.Delegate
+		}
+		e = a.dispatch(ctx, p, j.Tool, gid, g, r, who, j.Input, &result)
+		if e != nil && result.Status == "DENIED" && (e == limited || e == unavailable) && fence < 5 {
+			// Only retry known pre-dispatch failures.
+			a.DB.Exec(ctx, "UPDATE calls SET status='QUEUED',due=now()+interval '2 seconds' WHERE id=$1 AND fence=$2 AND status='DISPATCHING'", id, fence)
+			return
+		}
+	}
+	var data []byte
+	if result.Status == "SUCCESS" {
+		data, e = a.seal("result/"+id, result.Items)
+		if e != nil {
+			return
+		}
+	}
+	_, _ = a.DB.Exec(ctx, `WITH finished AS (UPDATE calls SET status=$3,receipt=$4,result_data=$5,result_until=now()+interval '10 minutes' WHERE id=$1 AND fence=$2 AND status IN ('LEASED','DISPATCHING') RETURNING id)
+ INSERT INTO events(actor,action,target,detail) SELECT $6,'result',id,$7::jsonb FROM finished`, id, fence, result.Status, result.Receipt, data, p.ID, M{"status": result.Status, "ticketId": result.Receipt, "account": j.Account, "delegate": p.Delegate, "revision": j.Release, "key": j.Tool, "reviewer": reviewer, "fence": fence})
+}
+
+type asyncKey struct{}

@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+process.loadEnvFile("deploy/compose/.env");
+const env = process.env,
+    base = "http://127.0.0.1:19090";
+const author = env.PILOT_AUTHOR,
+    reviewer = env.PILOT_REVIEWER,
+    op = env.PILOT_OPERATOR;
+async function api(token, path, body, expected = 200, headers = {}) {
+    const r = await fetch(base + path, {
+        method: body ? "POST" : "GET",
+        headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+            ...headers,
+        },
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await r.json();
+    assert.ok(
+        [expected].flat().includes(r.status),
+        [path, body?.Action, data.code].join(" "),
+    );
+    return data;
+}
+const state = async () => (await api(author, "/admin/v1/state")).state;
+async function cmd(actor, Action, ID = "", data = {}, status = 200) {
+    return api(
+        actor,
+        "/admin/v1/commands",
+        {
+            Version: (await state()).Version,
+            Reason: "pilot regression",
+            Action,
+            ID,
+            ...data,
+        },
+        status,
+    );
+}
+import { generateKeyPairSync, sign, createHash } from "node:crypto";
+const name = "std" + randomUUID().slice(0, 10);
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const jwk = publicKey.export({ format: "jwk" });
+const { invitation } = await cmd(op, "invite", name, {
+    Device: {
+        Agent: name,
+        Platform: "local",
+        Organization: "support",
+        Owner: "it",
+        App: "standard",
+        RequireProof: true,
+    },
+});
+const nonce = (
+    await api("", "/enroll", {
+        Action: "start",
+        ID: name,
+        Invitation: invitation,
+        PublicKey: Buffer.from(jwk.x, "base64url").toString("hex"),
+    })
+).value;
+const key = (
+    await api("", "/enroll", {
+        Action: "finish",
+        ID: name,
+        Proof: sign(null, Buffer.from(nonce), privateKey).toString("hex"),
+    })
+).value;
+const encode = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
+function headers(path, method) {
+    const msg =
+        encode({ typ: "dpop+jwt", alg: "EdDSA", jwk }) +
+        "." +
+        encode({
+            jti: randomUUID(),
+            iat: Math.floor(Date.now() / 1000),
+            htm: method,
+            htu: base + path,
+            ath: createHash("sha256").update(key).digest("base64url"),
+        });
+    return {
+        Authorization: "DPoP " + key,
+        DPoP:
+            msg +
+            "." +
+            sign(null, Buffer.from(msg), privateKey).toString("base64url"),
+    };
+}
+function machine(path, body, status = 200, extra = {}) {
+    return api(key, path, body, status, {
+        ...headers(path, body ? "POST" : "GET"),
+        ...extra,
+    });
+}
+const catalog = "/v1/catalog/" + name;
+const proof = headers(catalog, "GET");
+await api(key, catalog, null, 401);
+await api(key, catalog, null, 200, proof);
+await api(key, catalog, null, 401, proof);
+console.log("PASS DPoP signature, replay and downgrade");
+const rule = {
+    Environment: "test",
+    MaxRisk: "R2",
+    DeniedTools: [name + "/disabled"],
+};
+const { id: policy } = await cmd(author, "policyDraft", "", { Policy: rule });
+await cmd(op, "policyActivate", policy, {}, 403);
+await cmd(reviewer, "policyApprove", policy);
+await cmd(op, "policyActivate", policy);
+await cmd(author, "system", "", {
+    System: {
+        Code: name,
+        Name: name,
+        Owner: "it",
+        Category: "ITSM",
+        Environment: "test",
+        Zone: "desk",
+    },
+});
+const grants = {};
+for (const tool of ["submit", "list"]) {
+    const { id } = await cmd(author, "candidate", "", {
+        Manifest: {
+            System: name,
+            Service: name,
+            Tool: tool,
+            Operation: tool,
+            Description: "standard " + tool,
+        },
+    });
+    await cmd(reviewer, "approve", id);
+    await cmd(op, "activate", id);
+    const { id: g } = await cmd(author, "subscribe", "", {
+        Grant: {
+            Instance: name,
+            Release: id,
+            Account: "teamA",
+            Action: "both",
+            Expires: Math.floor(Date.now() / 1000) + 900,
+        },
+    });
+    await cmd(reviewer, "grant", g);
+    grants[tool] = g;
+}
+assert.equal(
+    (
+        await api(reviewer, "/admin/v1/preview", {
+            ID: name + "/submit",
+            Grant: { Instance: name, Action: "invoke" },
+        })
+    ).reason,
+    "PROOF_AND_APPROVAL_REQUIRED",
+);
+const call = "/v1/call/" + name + "/";
+async function submit() {
+    const body = { title: "Controlled change", key: randomUUID() };
+    const x = await machine(call + "submit", body, 202);
+    assert.equal(x.status, "PENDING_APPROVAL");
+    await machine(call + "submit", { ...body, title: "changed" }, 409);
+    const job = (await api(reviewer, "/admin/v1/jobs")).find(
+        (j) => j.id === x.invocationId,
+    );
+    assert.equal(job.title, body.title);
+    return {
+        ID: job.id,
+        Digest: job.digest,
+        Action: "approve",
+        Reason: "approved test",
+    };
+}
+const decide = "/admin/v1/decisions";
+async function wait(id, status) {
+    for (let i = 0; i < 45; i++) {
+        const response = await machine("/v1/status/" + id, null, [200, 202]);
+        if (response.status === status) return response;
+        await new Promise((r) => setTimeout(r, 400));
+    }
+    throw Error("job timeout " + status);
+}
+const cancelled = await submit();
+await api(author, decide, cancelled, 403);
+await api(reviewer, decide, { ...cancelled, Digest: "wrong" }, 403);
+await api(op, decide, { ...cancelled, Action: "cancel" });
+await wait(cancelled.ID, "CANCELLED");
+const accepted = await submit();
+await api(reviewer, decide, accepted);
+await api(reviewer, decide, accepted);
+assert.ok((await wait(accepted.ID, "SUCCESS")).ticketId);
+const read = await machine(call + "list", {}, 202, { Prefer: "respond-async" });
+const result = await wait(read.invocationId, "SUCCESS");
+assert.ok((await machine(result.resultRef)).length);
+await cmd(op, "revoke", grants.list);
+await machine(result.resultRef, null, 403);
+const blocked = await submit();
+await api(reviewer, decide, blocked);
+await cmd(op, "revoke", grants.submit);
+await new Promise((r) => setTimeout(r, 4000));
+assert.equal(
+    (await api(op, "/admin/v1/jobs")).find((j) => j.id === blocked.ID).status,
+    "DENIED",
+);
+console.log(
+    "PASS approval binding, cancellation, idempotence, post-approval revocation, encrypted result reauthorization",
+);

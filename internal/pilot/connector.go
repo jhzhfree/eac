@@ -64,7 +64,7 @@ type Input struct {
 }
 
 func (in Input) check(op string) bool {
-	if op == "create" {
+	if op != "list" {
 		return ticket.ValidTitle(in.Title) && valid(in.Key) && in.Page == 0
 	}
 	return in.Key == "" && in.Title == "" && in.Page >= 0 && in.Page <= 5
@@ -80,7 +80,7 @@ func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]t
 	switch op {
 	case "probe":
 		path = "/health"
-	case "create":
+	case "create", "submit":
 		if !a.Backend.Writes || !acct.Write {
 			return nil, denied
 		}

@@ -52,10 +52,10 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"POST /admin/v1/preview", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"POST /admin/v1/preview", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
-	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
+	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
 		mux.HandleFunc(path, a.runtime)
 	}
 	mux.HandleFunc("GET /mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(405) })
@@ -102,6 +102,24 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	reject := func(e error) { a.reject(w, r, u.ID, e) }
 	switch r.URL.Path {
+	case "/admin/v1/jobs":
+		rows, e := a.jobs(ctx, u)
+		if e != nil {
+			reject(unavailable)
+			return
+		}
+		write(w, 200, rows)
+	case "/admin/v1/decisions":
+		var c decision
+		if decode(r.Body, &c) != nil {
+			reject(invalid)
+			return
+		}
+		if e := a.decide(ctx, u, c); e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, M{"ok": true})
 	case "/admin/v1/preview":
 		var c Command
 		if u.Role != "reviewer" && u.Role != "operator" {
@@ -233,7 +251,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 func schema(op string) M {
 	props := M{"page": M{"type": "integer", "minimum": 0, "maximum": 5}}
 	req := []string{}
-	if op == "create" {
+	if op != "list" {
 		props = M{"title": M{"type": "string", "maxLength": 240}, "key": M{"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"}}
 		req = []string{"title", "key"}
 	}
@@ -247,8 +265,11 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 			continue
 		}
 		risk := "R0"
-		if r.Operation == "create" {
+		if r.Operation != "list" {
 			risk = "R1"
+			if r.Operation == "submit" {
+				risk = "R2"
+			}
 		}
 		skip := false
 		for field, value := range map[string]string{"system": r.System, "risk": risk, "tag": r.Tag} {
@@ -281,6 +302,21 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/catalog/{service}":
 		write(w, 200, a.catalog(s, p, service, r.URL.Query()))
 		return
+	case "GET /v1/results/{id}":
+		id := r.PathValue("id")
+		result, err := a.status(ctx, p, id)
+		if err != nil || result.Ref == "" {
+			a.reject(w, r, p.ID, denied)
+			return
+		}
+		var blob []byte
+		var items json.RawMessage
+		if a.DB.QueryRow(ctx, "SELECT result_data FROM calls WHERE id=$1 AND result_until>now()", id).Scan(&blob) != nil || a.open("result/"+id, blob, &items) != nil || a.event(ctx, p.ID, "download", id, M{}) != nil {
+			fail(w, unavailable)
+			return
+		}
+		write(w, 200, items)
+		return
 	case "GET /v1/status/{id}":
 		x, e = a.status(ctx, p, r.PathValue("id"))
 	case "POST /mcp/{service}":
@@ -299,6 +335,9 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 			}
 			in.Key = k
 		}
+		if r.Header.Get("Prefer") == "respond-async" {
+			ctx = context.WithValue(ctx, asyncKey{}, true)
+		}
 		x, e = a.call(ctx, p, service+"/"+r.PathValue("tool"), in)
 	}
 	if x.ID != "" {
@@ -309,7 +348,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := 200
-	if x.Status == "UNKNOWN" || x.Status == "RUNNING" {
+	if x.Status == "PENDING_APPROVAL" || x.Status == "QUEUED" || x.Status == "LEASED" || x.Status == "DISPATCHING" || x.Status == "UNKNOWN" || x.Status == "RUNNING" {
 		status = 202
 	}
 	write(w, status, x)

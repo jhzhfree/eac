@@ -21,6 +21,7 @@ func (p Identity) valid(s State) bool {
 }
 
 type Result struct {
+	Ref     string        `json:"resultRef,omitempty"`
 	ID      string        `json:"invocationId"`
 	Status  string        `json:"status"`
 	Receipt int64         `json:"ticketId,omitempty"`
@@ -54,6 +55,9 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 		who = p.Delegate
 	}
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
+	if r.Operation == "submit" || r.Operation == "list" && ctx.Value(asyncKey{}) == true {
+		return a.enqueue(ctx, p, s, r, gid, in, hash)
+	}
 	id := iam.ID()
 	var stored string
 	// An accepted call survives disconnects. On duplicate only return the original receipt.
@@ -111,12 +115,12 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if err != nil {
 		return unavailable
 	}
-	_, current, _, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
-	if !ok || gid != current || !p.valid(s) {
+	latest, current, _, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
+	if !ok || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
 	}
 	requestID := ""
-	if r.Operation == "create" {
+	if r.Operation != "list" {
 		requestID = out.ID
 	}
 	items, e := a.send(ctx, g.Account, who, r.Operation, requestID, in)
@@ -137,7 +141,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if e == downstream {
 			a.Cache.Incr(ctx, "failures")
 			a.Cache.Expire(ctx, "failures", 15*time.Second)
-			if r.Operation == "create" {
+			if r.Operation != "list" {
 				out.Status = "UNKNOWN"
 				return nil
 			}
@@ -147,7 +151,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	a.Cache.Del(ctx, "failures")
 	out.Status = "SUCCESS"
 	out.Items = items
-	if r.Operation == "create" {
+	if r.Operation != "list" {
 		out.Receipt = items[0].ID
 	}
 	return nil
@@ -171,11 +175,15 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if !ok || r.ID != rev || !p.valid(s) || old.Delegate != p.Delegate || old.Account != g.Account || !a.current(&s, r) {
 		return Result{}, denied
 	}
-	if x.Status == "UNKNOWN" && r.Operation == "create" {
+	if x.Status == "UNKNOWN" && r.Operation != "list" {
 		if e := a.quota(ctx, p.ID, key); e != nil {
 			return Result{}, e
 		}
-		items, e := a.send(ctx, g.Account, p.ID, "receipt", id, Input{})
+		who := p.ID
+		if p.Delegate != "" {
+			who = p.Delegate
+		}
+		items, e := a.send(ctx, g.Account, who, "receipt", id, Input{})
 		if e == nil && len(items) == 1 {
 			x.Receipt = items[0].ID
 			x.Status = "SUCCESS"
@@ -185,6 +193,13 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 				return Result{}, unavailable
 			}
 		}
+	}
+	var has bool
+	if a.DB.QueryRow(ctx, "SELECT result_data IS NOT NULL AND result_until>now() FROM calls WHERE id=$1", id).Scan(&has) != nil {
+		return Result{}, unavailable
+	}
+	if has {
+		x.Ref = "/v1/results/" + id
 	}
 	return x, nil
 }

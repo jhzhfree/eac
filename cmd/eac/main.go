@@ -28,7 +28,7 @@ func main() {
 		log.Fatal("bad database URL")
 	}
 	defer db.Close()
-	if _, e = db.Exec(ctx, pilot.Schema); e != nil {
+	if _, e = db.Exec(ctx, pilot.Schema+";"+pilot.StandardSchema); e != nil {
 		log.Fatal("control schema")
 	}
 	if _, e = db.Exec(ctx, "UPDATE calls SET status='UNKNOWN' WHERE status='RUNNING'"); e != nil {
@@ -40,7 +40,7 @@ func main() {
 	if b.Init() != nil {
 		log.Fatal("invalid endpoint")
 	}
-	a := &pilot.App{DB: db, Cache: cache, Backend: b, Origin: env("ORIGIN"), Issuer: env("ISSUER"), IDP: env("IDP_INTERNAL"), WebSecret: env("WEB_SECRET"), Audience: env("AUDIENCE"), Scope: os.Getenv("REQUIRED_SCOPE"), Operators: map[string]pilot.Actor{}}
+	a := &pilot.App{StorageKey: env("STORAGE_KEY"), DB: db, Cache: cache, Backend: b, Origin: env("ORIGIN"), Issuer: env("ISSUER"), IDP: env("IDP_INTERNAL"), WebSecret: env("WEB_SECRET"), Audience: env("AUDIENCE"), Scope: os.Getenv("REQUIRED_SCOPE"), Operators: map[string]pilot.Actor{}}
 	if json.Unmarshal([]byte(env("ACCOUNTS")), &a.Accounts) != nil || json.Unmarshal([]byte(env("USER_ROLES")), &a.Users) != nil {
 		log.Fatal("identity configuration")
 	}
@@ -59,5 +59,8 @@ func main() {
 			}
 		}
 	}
+	ctxWorker, stop := context.WithCancel(context.Background())
+	defer stop()
+	go a.RunJobs(ctxWorker)
 	log.Fatal(ticket.Server(a.Handler("/web")).ListenAndServe())
 }
