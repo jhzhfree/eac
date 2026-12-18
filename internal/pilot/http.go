@@ -55,7 +55,7 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
 	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
@@ -105,6 +105,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	reject := func(e error) { a.reject(w, r, u.ID, e) }
 	switch r.URL.Path {
+	case "/admin/v1/alerts":
+		alerts, e := a.alerts(ctx)
+		if e != nil {
+			reject(unavailable)
+			return
+		}
+		write(w, 200, alerts)
 	case "/admin/v1/jobs":
 		rows, e := a.jobs(ctx, u)
 		if e != nil {
@@ -116,6 +123,15 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		var c decision
 		if decode(r.Body, &c) != nil {
 			reject(invalid)
+			return
+		}
+		if c.Action == "reconcile" {
+			result, e := a.reconcile(ctx, u, c)
+			if e != nil {
+				reject(e)
+				return
+			}
+			write(w, 200, result)
 			return
 		}
 		if e := a.decide(ctx, u, c); e != nil {
@@ -182,7 +198,10 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			reject(denied)
 			return
 		}
-		v, e := a.report(ctx, true)
+		v, e := a.auditPage(r, u)
+		if r.URL.Query().Get("export") == "1" && e == nil {
+			w.Header().Set("Content-Disposition", "attachment; filename=audit.json")
+		}
 		if e != nil {
 			reject(e)
 			return
@@ -215,7 +234,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 				delete(s.Grants, id)
 			}
 		}
-		stats, e := a.report(ctx, false)
+		stats, e := a.report(ctx)
 		if e != nil {
 			reject(e)
 			return

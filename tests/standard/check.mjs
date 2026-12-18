@@ -118,6 +118,58 @@ await cmd(author, "system", "", {
         Zone: "desk",
     },
 });
+const profile = {
+    openapi: "3.0.3",
+    paths: {
+        "/tickets": {
+            get: {
+                operationId: "readDraft",
+                responses: { 200: { description: "ok" } },
+            },
+        },
+    },
+};
+const upload = async (document, status) =>
+    api(
+        author,
+        "/admin/v1/imports",
+        {
+            Document: document,
+            System: name,
+            Service: name,
+            OperationID: "readDraft",
+            Version: (await state()).Version,
+        },
+        status,
+    );
+for (const blocked of [
+    { $ref: "https://invalid" },
+    { "x-key": "secret" },
+    { items: {} },
+    { example: "private" },
+])
+    await upload({ ...profile, ...blocked }, 400);
+const draft = await upload(profile, 201);
+assert.equal((await state()).Releases[draft.id].Status, "pending");
+await api(
+    author,
+    "/admin/v1/sandbox",
+    { Profile: "sandbox", Operation: "list", Endpoint: "https://other" },
+    400,
+);
+assert.equal(
+    (
+        await api(author, "/admin/v1/sandbox", {
+            Profile: "sandbox",
+            Operation: "list",
+            Input: {},
+        })
+    ).outbound,
+    false,
+);
+console.log(
+    "PASS OpenAPI draft isolation, sensitive field rejection and sandbox",
+);
 const grants = {};
 for (const tool of ["submit", "list"]) {
     const { id } = await cmd(author, "candidate", "", {
@@ -187,11 +239,31 @@ const accepted = await submit();
 await api(reviewer, decide, accepted);
 await api(reviewer, decide, accepted);
 assert.ok((await wait(accepted.ID, "SUCCESS")).ticketId);
+async function rpc(method, params = {}) {
+    const reply = await machine("/mcp/" + name, {
+        id: 1,
+        jsonrpc: "2.0",
+        method,
+        params,
+    });
+    return reply;
+}
+const { uri } = (await rpc("resources/list")).result.resources[0];
+assert.ok((await rpc("resources/read", { uri })).result.contents.length);
+assert.ok((await rpc("resources/read", { uri: "file:///untrusted" })).error);
+assert.ok((await rpc("prompts/get", { name: "list" })).result.messages.length);
 const read = await machine(call + "list", {}, 202, { Prefer: "respond-async" });
 const result = await wait(read.invocationId, "SUCCESS");
 assert.ok((await machine(result.resultRef)).length);
 await cmd(op, "revoke", grants.list);
 await machine(result.resultRef, null, 403);
+assert.ok((await rpc("resources/read", { uri })).error);
+assert.ok((await rpc("prompts/get", { name: "list" })).error);
+const audit = "/admin/v1/events?limit=10&export=1&trace=" + accepted.ID;
+await api(author, audit, null, 403);
+assert.ok((await api(env.PILOT_AUDITOR, audit)).length);
+assert.ok(Object.hasOwn(await api(op, "/admin/v1/alerts"), "unknown"));
+console.log("PASS MCP resources, prompts, audit filtering and alerts");
 const blocked = await submit();
 await api(reviewer, decide, blocked);
 await cmd(op, "revoke", grants.submit);

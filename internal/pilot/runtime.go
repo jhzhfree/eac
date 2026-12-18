@@ -73,7 +73,7 @@ func (a *App) call(ctx context.Context, p Identity, key string, in Input) (Resul
 	if out.ID != id {
 		return out, nil
 	}
-	info := M{"key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
+	info := M{"platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
 	out.Status = "DENIED"
 	if e = a.event(ctx, p.ID, "authorized", id, info); e != nil {
 		e = unavailable
@@ -203,12 +203,9 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	}
 	return x, nil
 }
-func (a *App) report(ctx context.Context, events bool) (json.RawMessage, error) {
+func (a *App) report(ctx context.Context) (json.RawMessage, error) {
 	var raw json.RawMessage
 	sql := `SELECT jsonb_build_object('success',count(*) filter(where status='SUCCESS'),'failed',count(*) filter(where status in ('FAILED','DENIED')),'unknown',count(*) filter(where status='UNKNOWN'),'running',count(*) filter(where status='RUNNING')) FROM calls`
-	if events {
-		sql = `SELECT coalesce(jsonb_agg(e),'[]') FROM (SELECT * FROM events ORDER BY seq DESC LIMIT 200)e`
-	}
 	if a.DB.QueryRow(ctx, sql).Scan(&raw) != nil {
 		return nil, unavailable
 	}
