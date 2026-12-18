@@ -59,3 +59,11 @@ enterprise-ui-test:
 	node --input-type=module -e 'process.loadEnvFile("deploy/compose/.env"); await (await import("./tests/standard/mobile.mjs")).enterprise()'
 enterprise-outage-test:
 	EAC_TEST_ZONE=branch EAC_TEST_OUTAGE=1 $(MAKE) standard-test
+
+.PHONY: recovery-test failover-test
+recovery-test:
+	mkdir -p .pilot
+	go build -o .pilot/eac4 ./cmd/eac
+	sh tests/production/recovery.sh
+failover-test:
+	sh tests/production/failover.sh

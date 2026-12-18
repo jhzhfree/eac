@@ -39,7 +39,7 @@ func RuntimeEpoch(ctx context.Context, db *pgxpool.Pool) (string, error) {
  AND current_setting('transaction_read_only')='off'
  AND NOT has_table_privilege('events','UPDATE,DELETE,TRUNCATE')
  AND NOT has_table_privilege('eac_guard','UPDATE,DELETE,TRUNCATE,INSERT')
- AND has_table_privilege('events','INSERT')`).Scan(&epoch)
+ AND has_column_privilege('events','actor','INSERT')`).Scan(&epoch)
 	return epoch, e
 }
 func (a *App) openGate(ctx context.Context) bool {
