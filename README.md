@@ -4,6 +4,10 @@
 
 当前交付为本地开发基线。Compose 启动 Casdoor v4.37.0、两个 PostgreSQL 17.6 实例及 Redis 7.4.5。Go 模块提供机器令牌声明匹配与集成测试。EAC 管理台、业务 API、MCP 网关、完整 IAM 和 Worker 按产品计划开发。
 
+## 开发与验收基线
+
+[产品编码规范](docs/engineering/03-Coding-Standard.md) · [功能清单](docs/EAC_05_功能清单_V2.3.md) · [交付目标](docs/EAC_06_交付目标_V2.3.md) · [产品规格书](docs/EAC_03_产品规格书_V2.3.md)
+
 ## 快速开始
 
 从仓库根目录执行。需要 Linux、Docker Compose v2（支持 --wait）、Python 3.9+ 和可用的 19000 端口。首次运行需要拉取镜像。测试使用固定摘要的 Go 1.25.14 容器。
