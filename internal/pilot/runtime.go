@@ -105,7 +105,11 @@ func emptyRandom(k string) string {
 	return k
 }
 func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result, fence int64, policy string) error {
-	// runtimeState checks the gate again after the issuer probe.
+	if err := a.slots.acquire(ctx, p.ID, key, r.Operation == "list" && fence == 0); err != nil {
+		return err
+	}
+	defer a.slots.release(p.ID, key)
+	// Recheck the issuer, circuit and recovery fence after any queue delay.
 	if !a.issuerAvailable(ctx) {
 		return unavailable
 	}
@@ -113,10 +117,6 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if (err != nil && !errors.Is(err, redis.Nil)) || failures >= 5 {
 		return unavailable
 	}
-	if err := a.slots.acquire(ctx, p.ID, key, r.Operation == "list" && fence == 0); err != nil {
-		return err
-	}
-	defer a.slots.release(p.ID, key)
 	s, err := a.runtimeState(ctx)
 	if err != nil {
 		return unavailable

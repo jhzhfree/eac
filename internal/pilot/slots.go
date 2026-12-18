@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+const (
+	maxReadWaiters = 16
+	maxReadWait    = 200 * time.Millisecond
+)
+
 type slots struct {
 	sync.Mutex
 	total   int
@@ -41,7 +46,7 @@ func (s *slots) release(id, key string) {
 // Limit memory and wakeups independently from the active connector slots.
 func (s *slots) waitWindow(ctx context.Context, delay time.Duration) error {
 	s.Lock()
-	if s.waiting >= 8 {
+	if s.waiting >= maxReadWaiters {
 		s.Unlock()
 		return limited
 	}
@@ -63,15 +68,18 @@ func (s *slots) waitWindow(ctx context.Context, delay time.Duration) error {
 func (s *slots) acquire(ctx context.Context, id, key string, read bool) error {
 	s.Lock()
 	defer s.Unlock()
+	if ctx.Err() != nil {
+		return unavailable
+	}
 	if s.takeLocked(id, key) {
 		return nil
 	}
-	if !read || s.waiting >= 8 {
+	if !read || s.waiting >= maxReadWaiters {
 		return limited
 	}
 	s.waiting++
 	defer func() { s.waiting-- }()
-	deadline := time.Now().Add(60 * time.Millisecond)
+	deadline := time.Now().Add(maxReadWait)
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {

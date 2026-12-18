@@ -173,7 +173,7 @@ func (a *App) admit(ctx context.Context, id, key string, read bool) error {
 	keys := []string{"tenant", "instance:" + id, "tool:" + key}
 	check := func() (int, error) { return quotaScript.Run(ctx, a.Cache, keys, 500, 160, 320).Int() }
 	n, err := check()
-	if err == nil && read && n < 0 && n >= -60000 {
+	if err == nil && read && n < 0 && n >= -int(maxReadWait/time.Microsecond) {
 		if err = a.slots.waitWindow(ctx, time.Duration(-n)*time.Microsecond); err != nil {
 			return err
 		}

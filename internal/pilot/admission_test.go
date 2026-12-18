@@ -17,8 +17,8 @@ func TestWindowWaitBounded(t *testing.T) {
 	if err := s.waitWindow(ctx, time.Second); err != unavailable || s.waiting != 0 {
 		t.Fatal("cancelled read kept queue position", err)
 	}
-	s.waiting = 8
-	if err := s.waitWindow(t.Context(), time.Second); err != limited || s.waiting != 8 {
+	s.waiting = maxReadWaiters
+	if err := s.waitWindow(t.Context(), time.Second); err != limited || s.waiting != maxReadWaiters {
 		t.Fatal("queue overflow", err)
 	}
 	s.waiting = 0
