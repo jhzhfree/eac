@@ -1,6 +1,22 @@
 import { ref } from "vue";
 export const english = ref(localStorage.getItem("locale") === "en");
 const labels: Record<string, string> = {
+  已隔离: "Quarantined",
+  确认分配版本: "Confirm revision assignment",
+  网络区: "Network zone",
+  查询区域执行器: "Check regional workers",
+  未登记区域执行器: "No regional workers registered",
+  已连接: "Online",
+  已断连: "Offline",
+  在途任务: "In flight",
+  最近心跳: "Last heartbeat",
+  灰度实例: "Canary instance",
+  "指定实例独立授权，选择稳定版可回退。全量激活将清除该工具的灰度分配。":
+    "Grant access separately to the selected instance. Select the stable revision to roll back. Full activation clears all canaries for this tool.",
+  "上游别名（可选）": "Upstream alias (optional)",
+  核对上游契约: "Inspect upstream contract",
+  回退灰度实例: "Restore stable revision",
+  分配灰度版本: "Assign canary revision",
   工作台: "Dashboard",
   业务系统: "Systems",
   实例身份: "Identities",

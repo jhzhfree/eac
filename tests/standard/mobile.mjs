@@ -82,3 +82,43 @@ export async function freeze(instance) {
         await p.getByText(/Audit ID/).waitFor();
     });
 }
+
+export async function enterprise() {
+    await session("OPERATOR", async (page) => {
+        await page
+            .getByRole("button", { name: "Check regional workers" })
+            .click();
+        await page.getByText(/branch · Online/).waitFor();
+        await page
+            .getByRole("button", { name: "Releases", exact: true })
+            .click();
+        await page.getByLabel("Canary instance").selectOption("pilot-a");
+        await page
+            .getByRole("button", { name: /Restore stable revision/ })
+            .first()
+            .waitFor();
+    });
+    await session("AUTHOR", async (page) => {
+        await page
+            .getByRole("button", { name: "Systems", exact: true })
+            .click();
+        await page.getByLabel("Network zone").fill("branch");
+        await page
+            .getByRole("button", { name: "Releases", exact: true })
+            .click();
+        await page.getByLabel("Upstream alias (optional)").fill("unregistered");
+        await page
+            .getByRole("button", {
+                name: "Inspect upstream contract",
+                exact: true,
+            })
+            .click();
+        await page.locator(".error").waitFor();
+        assert.ok(
+            await page
+                .locator("form button:not([type=button])")
+                .first()
+                .isDisabled(),
+        );
+    });
+}

@@ -4,6 +4,8 @@ import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
 interface Release {
+  source?: string;
+  pin?: string;
   Tool: string;
   Service: string;
   Operation: string;
@@ -52,6 +54,7 @@ interface Snapshot {
     Releases: Index<Release>;
     Blocked: Index<boolean>;
     Active: Index<string>;
+    canaries?: Index<Index<string>>;
   };
 }
 const data = ref<Snapshot>(),
@@ -79,7 +82,72 @@ const reason = ref(t("试点配置")),
     RequireProof: false,
   }),
   deviceId = ref("");
+const zoneName = ref(""),
+  cohort = ref(""),
+  inspection = ref(""),
+  workers = ref<
+    { zone: string; online: boolean; pending: number; lastSeen: string }[]
+  >([]);
+function workerHealth() {
+  run(async () => {
+    workers.value = [];
+    const res = await request("/admin/v1/workers");
+    if (!res || typeof res !== "object" || Array.isArray(res))
+      throw Error(t("数据格式错误"));
+    const rows: Record<string, unknown> = Object.fromEntries(
+      Object.entries(res),
+    );
+    workers.value = Object.entries(rows).map(([zone, row]) => {
+      if (
+        !row ||
+        typeof row !== "object" ||
+        !("online" in row) ||
+        typeof row.online !== "boolean" ||
+        !("pending" in row) ||
+        typeof row.pending !== "number" ||
+        !("lastSeen" in row) ||
+        typeof row.lastSeen !== "string"
+      )
+        throw Error(t("数据格式错误"));
+      return {
+        zone,
+        online: row.online,
+        pending: row.pending,
+        lastSeen: row.lastSeen,
+      };
+    });
+    if (!workers.value.length) note.value = t("未登记区域执行器");
+  });
+}
+function inspectSource(source: string, apply = false) {
+  run(async () => {
+    inspection.value = "";
+    const res = await request("/admin/v1/federations", { source });
+    if (
+      !res ||
+      typeof res !== "object" ||
+      !("pin" in res) ||
+      typeof res.pin !== "string"
+    )
+      throw Error(t("数据格式错误"));
+    if (apply && manifest.value.source === source) {
+      manifest.value.pin = res.pin;
+      manifest.value.Operation = "list";
+    }
+    inspection.value = JSON.stringify(res, null, 2);
+  });
+}
+function rollout(r: Release) {
+  const id = cohort.value;
+  if (
+    id &&
+    confirm([t("确认分配版本"), id, r.Service, r.Tool, r.ID].join("\n"))
+  )
+    command("canary", r.ID, { Grant: { Instance: id } });
+}
 const manifest = ref({
+  source: "",
+  pin: "",
   Service: "",
   Tool: "",
   System: "",
@@ -112,6 +180,7 @@ const titles: Index<string> = {
   auditor: "审计员",
 };
 const labels: Index<string> = {
+  quarantined: "已隔离",
   pending: "待审核",
   approved: "已批准",
   rejected: "已拒绝",
@@ -139,7 +208,11 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (r.status === 401) data.value = undefined;
+  if (r.status === 401) {
+    data.value = undefined;
+    workers.value = [];
+    inspection.value = "";
+  }
   if (!r.ok)
     throw Error(
       (
@@ -303,7 +376,7 @@ onMounted(() => {
           {{ t(tab) }}
         </button>
       </nav>
-      <small>V0.2 · Standard</small>
+      <small>V0.3 · Enterprise</small>
     </aside>
     <main class="workspace">
       <header>
@@ -355,6 +428,14 @@ onMounted(() => {
           </div>
         </article>
         <article>
+          <section v-if="role === 'operator'">
+            <button @click="workerHealth">{{ t("查询区域执行器") }}</button>
+            <p v-for="w in workers" :key="w.zone">
+              {{ w.zone }} · {{ w.online ? t("已连接") : t("已断连") }} ·
+              {{ t("在途任务") }} {{ w.pending }} · {{ t("最近心跳") }}
+              {{ new Date(w.lastSeen).toLocaleString() }}
+            </p>
+          </section>
           <h2>{{ t("工单连接器") }} · {{ data.connector.Zone }}</h2>
           <p>{{ data.connector.Endpoint }} · GET /tickets · POST /tickets</p>
           <p v-for="(a, id) in data.accounts">
@@ -374,7 +455,7 @@ onMounted(() => {
               System: {
                 ...system,
                 Environment: data.connector.Environment,
-                Zone: data.connector.Zone,
+                Zone: zoneName || data.connector.Zone,
               },
             })
           "
@@ -395,7 +476,12 @@ onMounted(() => {
             v-model="system.Category"
             required
             :placeholder="t('分类')"
-          /><button>{{ t("登记系统") }}</button>
+          /><label
+            >{{ t("网络区")
+            }}<input
+              v-model.trim="zoneName"
+              :placeholder="data.connector.Zone" /></label
+          ><button>{{ t("登记系统") }}</button>
         </form>
         <input
           v-model="filter"
@@ -472,6 +558,31 @@ onMounted(() => {
         </article>
       </template>
       <template v-if="page === '能力发布'">
+        <article v-if="role === 'operator'">
+          <label
+            >{{ t("灰度实例")
+            }}<select v-model="cohort">
+              <option value="">{{ t("选择实例") }}</option>
+              <option v-for="(_, id) in s.Devices" :key="id">{{ id }}</option>
+            </select></label
+          >
+          <p>
+            {{
+              t(
+                "指定实例独立授权，选择稳定版可回退。全量激活将清除该工具的灰度分配。",
+              )
+            }}
+          </p>
+          <p v-for="(routes, key) in s.canaries" :key="key">
+            <span v-if="routes[cohort]"
+              >{{ key }} · <code>{{ routes[cohort] }}</code></span
+            >
+          </p>
+        </article>
+        <article v-if="inspection">
+          <pre>{{ inspection }}</pre>
+          <button @click="inspection = ''">{{ t("关闭") }}</button>
+        </article>
         <form
           v-if="role === 'author'"
           @submit.prevent="command('candidate', '', { Manifest: manifest })"
@@ -495,7 +606,29 @@ onMounted(() => {
             v-model="manifest.Description"
             :placeholder="t('工具描述')"
             required
-          /><input v-model="manifest.Tag" :placeholder="t('标签')" /><button>
+          /><input v-model="manifest.Tag" :placeholder="t('标签')" /><label
+            >{{ t("上游别名（可选）")
+            }}<input
+              v-model.trim="manifest.source"
+              @input="
+                manifest.pin = '';
+                inspection = '';
+              "
+          /></label>
+          <button
+            type="button"
+            v-if="manifest.source"
+            @click="inspectSource(manifest.source, true)"
+          >
+            {{ t("核对上游契约") }}
+          </button>
+          <code v-if="manifest.pin">{{ manifest.pin }}</code>
+          <button
+            :disabled="
+              !!manifest.source &&
+              (!manifest.pin || manifest.Operation !== 'list')
+            "
+          >
             {{ t("提交审核") }}
           </button>
         </form>
@@ -506,6 +639,15 @@ onMounted(() => {
           }}</em>
           <p>{{ r.System }} · {{ r.Description }} · {{ r.Author }}</p>
           <code>{{ r.ID }}</code>
+          <button
+            v-if="
+              r.source &&
+              ['author', 'operator', 'reviewer'].includes(role ?? '')
+            "
+            @click="inspectSource(r.source)"
+          >
+            {{ t("核对上游契约") }} · {{ r.source }}
+          </button>
           <details>
             <summary>{{ t("审核契约、目标和版本差异") }}</summary>
             <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
@@ -523,6 +665,9 @@ onMounted(() => {
             </button></template
           >
           <template v-if="role === 'operator' && r.Status === 'approved'"
+            ><button v-if="cohort" @click="rollout(r)">
+              {{ active(r) ? t("回退灰度实例") : t("分配灰度版本") }} ·
+              {{ cohort }}</button
             ><button @click="command('activate', r.ID)">
               {{ t("激活此版本") }}
             </button>

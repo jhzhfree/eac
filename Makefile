@@ -52,3 +52,10 @@ enterprise-stop:
 enterprise-zone-test:
 	EAC_TEST_ZONE=branch $(MAKE) enterprise-test
 	EAC_TEST_ZONE=branch $(MAKE) standard-test
+
+.PHONY: enterprise-ui-test enterprise-outage-test
+enterprise-ui-test:
+	npm --prefix tests/standard ci
+	node --input-type=module -e 'process.loadEnvFile("deploy/compose/.env"); await (await import("./tests/standard/mobile.mjs")).enterprise()'
+enterprise-outage-test:
+	EAC_TEST_ZONE=branch EAC_TEST_OUTAGE=1 $(MAKE) standard-test
