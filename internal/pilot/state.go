@@ -16,6 +16,7 @@ import (
 type Actor struct{ ID, Role string }
 type System struct{ Code, Name, Owner, Category, Environment, Zone string }
 type Device struct {
+	RequireProof                                               bool `json:",omitempty"`
 	Agent, App, Platform, Organization, Owner, Client, Subject string
 	Credential                                                 iam.Credential
 }
@@ -34,6 +35,8 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
+	PolicyID string
+	Policies map[string]PolicyVersion
 	Version  int
 	Systems  map[string]System
 	Devices  map[string]Device
@@ -43,6 +46,7 @@ type State struct {
 	Blocked  map[string]bool
 }
 type Command struct {
+	Policy                                           Policy
 	Organization                                     string
 	Action, ID, Reason, PublicKey, Proof, Invitation string
 	Version                                          int
@@ -114,7 +118,8 @@ func (s State) permit(id, key, action, delegate string, now int64) (Release, str
 			found = k
 		}
 	}
-	return r, found, s.Grants[found].Grant, found != ""
+	g := s.Grants[found].Grant
+	return r, found, g, found != "" && s.policyAllows(s.Devices[id], r, g)
 }
 func (a *App) state(ctx context.Context) (s State, e error) {
 	e = a.DB.QueryRow(ctx, "SELECT data FROM control WHERE id=1").Scan(&s)
@@ -150,6 +155,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 }
 
 var roles = map[string]string{
+	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
 	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator",
 	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
 	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
@@ -168,6 +174,37 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 	g := s.Grants[id]
 	out := M{"id": id}
 	switch c.Action {
+	case "policyDraft":
+		if s.Policies == nil {
+			s.Policies = map[string]PolicyVersion{}
+		}
+		v := c.Policy
+		if v.Environment != a.Backend.Environment || v.MaxRisk != "R0" && v.MaxRisk != "R1" && v.MaxRisk != "R2" {
+			return nil, invalid
+		}
+		k := digest(v)
+		if _, ok := s.Policies[k]; ok {
+			return nil, conflict
+		}
+		s.Policies[k] = PolicyVersion{Rule: v, Author: u.ID}
+		out["id"] = k
+	case "policyApprove", "policyActivate":
+		v, ok := s.Policies[id]
+		if !ok || id != digest(v.Rule) {
+			return nil, invalid
+		}
+		if c.Action == "policyApprove" {
+			if v.Author == u.ID {
+				return nil, denied
+			}
+			v.Approved = true
+			s.Policies[id] = v
+		} else {
+			if !v.Approved {
+				return nil, denied
+			}
+			s.PolicyID = id
+		}
 	case "system":
 		x := c.System
 		if !valid(x.Code, x.Zone) || x.Name == "" || x.Owner == "" || x.Category == "" || x.Environment != a.Backend.Environment || x.Zone != a.Backend.Zone {

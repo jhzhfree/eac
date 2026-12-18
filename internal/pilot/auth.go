@@ -32,6 +32,12 @@ func bearer(r *http.Request) string {
 }
 func (a *App) identify(r *http.Request, s State) (Identity, error) {
 	token := bearer(r)
+	proofToken, proof := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
+	if proof {
+		token = proofToken
+	} else if r.Header.Get("DPoP") != "" {
+		return Identity{}, unauthorized
+	}
 	now := time.Now()
 	ctx := r.Context()
 	if token == "" {
@@ -39,6 +45,7 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 	}
 	var claims struct {
 		casdoor.Claims
+		Cnf   *struct{ Jkt string }
 		Scope string
 	}
 	opaque := strings.HasPrefix(token, "eac_")
@@ -63,6 +70,25 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 				continue
 			}
 			exp = claims.Exp
+		}
+		if !opaque && ((proof && (claims.Cnf == nil || claims.Cnf.Jkt == "" || claims.Cnf.Jkt != iam.Thumbprint(d.Credential.PublicKey))) || (!proof && claims.Cnf != nil)) {
+			return Identity{}, unauthorized
+		}
+		if proof != d.RequireProof {
+			return Identity{}, unauthorized
+		}
+		if proof {
+			replay := iam.ProofID(r.Header.Get("DPoP"), token, r.Method, a.Origin+r.URL.EscapedPath(), d.Credential.PublicKey, now)
+			if replay == "" {
+				return Identity{}, unauthorized
+			}
+			ok, e := a.Cache.SetNX(ctx, "proof:"+replay, "1", 120*time.Second).Result()
+			if e != nil {
+				return Identity{}, unavailable
+			}
+			if !ok {
+				return Identity{}, unauthorized
+			}
 		}
 		return Identity{id, r.Header.Get("X-Delegation"), digest(d), exp}, nil
 	}
