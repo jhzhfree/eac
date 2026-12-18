@@ -2,31 +2,20 @@ package pilot
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5/pgxpool"
+
 	"golang.org/x/oauth2"
 	"net/http"
 	"net/http/httptest"
-	"os"
+
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestRefreshRevocationRace(t *testing.T) {
-	url := os.Getenv("EAC_TEST_DATABASE")
-	if url == "" {
-		t.Skip("requires disposable PostgreSQL")
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	db, e := pgxpool.New(ctx, url)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close()
-	if _, e = db.Exec(ctx, brokerSchema); e != nil {
-		t.Fatal(e)
-	}
+	db := isolatedDB(t)
 	started := make(chan struct{})
 	resume := make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +33,7 @@ func TestRefreshRevocationRace(t *testing.T) {
 	defer server.Close()
 	a := App{StorageKey: strings.Repeat("k", 32), Backend: &Backend{}, DB: db, OAuth: OAuthProfile{Account: "isolated", Token: server.URL + "/rotate", Revoke: server.URL + "/revoke"}, providerTransport: server.Client().Transport}
 	blob, _ := a.seal(a.connectionAD(), oauth2.Token{AccessToken: "old", RefreshToken: "refresh", Expiry: time.Now().Add(-time.Hour)})
-	_, e = db.Exec(ctx, "INSERT INTO eac_connection(account,generation,status,token) VALUES('isolated',1,'ACTIVE',$1) ON CONFLICT(account) DO UPDATE SET token=$1,status='ACTIVE',generation=1", blob)
+	_, e := db.Exec(ctx, "INSERT INTO eac_connection(account,generation,status,token) VALUES('isolated',1,'ACTIVE',$1) ON CONFLICT(account) DO UPDATE SET token=$1,status='ACTIVE',generation=1", blob)
 	if e != nil {
 		t.Fatal(e)
 	}
