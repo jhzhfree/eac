@@ -4,7 +4,7 @@
 
 ## 启动与恢复
 
-在 Linux x86_64 准备 Docker Compose v2、Go 1.25.14、Node 24、npm、Python 3、Make 和 curl。预留 19000 和 19090。首次构建需要拉取固定版本的 Go、npm 依赖和容器镜像。从仓库根目录执行。
+在 Linux x86_64 准备 Docker Compose v2、Go 1.26.12、Node 24、npm、Python 3、Make 和 curl。预留 19000 和 19090。首次构建需要拉取固定版本的 Go、npm 依赖和容器镜像。从仓库根目录执行。
 
 ```sh
 make check

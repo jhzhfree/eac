@@ -1,6 +1,6 @@
 services:
   eac:
-    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    image: golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
     entrypoint: /eac
     user: "65534"
     read_only: true
@@ -48,7 +48,7 @@ services:
     volumes: [ticketdata:/var/lib/postgresql/data]
     networks: [ticketnet]
   tickets:
-    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    image: golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
     entrypoint: /tickets
     user: "65534"
     read_only: true
