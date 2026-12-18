@@ -4,7 +4,7 @@
 
 [产品总体技术规划](EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](EAC_02_详细软件设计_V2.3.md) · [产品规格书](EAC_03_产品规格书_V2.3.md)
 
-> **V2.3 决议**　[独立产品仓库](https://github.com/jhzhfree/eac) 采用 [工程布局](engineering/02-Repository-Architecture.md)、[编码规范](engineering/03-Coding-Standard.md) 和 [发布门禁](engineering/04-Contribution-Release.md)。[ADR-001](engineering/01-Identity-Selection.md) 确认自托管 Casdoor。当前代码包含 Compose 基础组件和 Go 集成测试，业务模块按下文计划交付。
+> **V2.3 决议**　[独立产品仓库](https://github.com/jhzhfree/eac) 采用 [工程布局](engineering/02-Repository-Architecture.md)、[编码规范](engineering/03-Coding-Standard.md) 和 [发布门禁](engineering/04-Contribution-Release.md)。[ADR-001](engineering/01-Identity-Selection.md) 确认自托管 Casdoor。[P1 试点实现与验收记录](P1-acceptance.md) 单独跟踪。
 
 ## 1. 阅读范围
 

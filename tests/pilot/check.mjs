@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { connect, enroll } from "../../sdk/typescript/pilot.mts";
 import { randomUUID } from "node:crypto";
@@ -222,6 +223,44 @@ try {
     await client.close();
 }
 await api(tokens.a, create, input, 403);
+const revised = (
+    await cmd(author, "candidate", "", {
+        Manifest: {
+            System: name,
+            Service: name,
+            Tool: "list",
+            Operation: "list",
+            Description: "revised list",
+            Tag: "pilot",
+        },
+    })
+).id;
+await cmd(op, "activate", revised, {}, 403);
+assert.equal((await api(tokens.a, catalog)).length, 1);
+await cmd(reviewer, "approve", revised);
+await cmd(op, "activate", revised);
+assert.equal((await api(tokens.a, catalog)).length, 0);
+await cmd(op, "activate", releases.list);
+await cmd(op, "activate", releases.create);
+await api(tokens.a, create, input, 403);
+await cmd(op, "block", "tool/" + name + "/list");
+await api(tokens.a, read, {}, 403);
+await cmd(op, "unblock", "tool/" + name + "/list");
+await cmd(op, "block", "service/" + name);
+await api(tokens.a, read, {}, 403);
+await cmd(op, "unblock", "service/" + name);
+assert.equal((await api(tokens.a, catalog)).length, 1);
+console.log(
+    "PASS: candidate isolation, grant pinning, rollback, service and tool switches",
+);
+if (env.EAC_TEST_JAVA === "1") {
+    const response = execFileSync("java", ["sdk/java/Catalog.java", name], {
+        encoding: "utf8",
+        env: { PATH: env.PATH, EAC_TOKEN: tokens.a },
+    });
+    assert.equal(JSON.parse(response).length, 1);
+    console.log("PASS: Java 21 catalog");
+}
 await cmd(op, "block", "system/" + name);
 assert.equal((await api(tokens.a, catalog)).length, 0);
 await api(author, "/admin/v1/events", null, 403);

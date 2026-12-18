@@ -1,10 +1,10 @@
 # EAC 企业 Agent 业务连接与治理平台｜产品规格书
 
-**文档编号** EAC-SPEC-004　 **文档版次** V2.3　 **产品目标** V1.0　 **状态** 研发与验收基线，基础组件已验证，产品功能待实现
+**文档编号** EAC-SPEC-004　 **文档版次** V2.3　 **产品目标** V1.0　 **状态** 研发与验收基线，试点实现范围见验收记录
 
 [产品总体技术规划](EAC_01_产品总体技术规划_V2.3.md) · [详细软件设计](EAC_02_详细软件设计_V2.3.md) · [开源源码核查与选型验证](EAC_04_开源源码核查与选型验证_V2.3.md)
 
-> **V2.3 决议**　[独立产品仓库](https://github.com/jhzhfree/eac) 采用 [工程布局](engineering/02-Repository-Architecture.md)、[编码规范](engineering/03-Coding-Standard.md) 和 [发布门禁](engineering/04-Contribution-Release.md)。[ADR-001](engineering/01-Identity-Selection.md) 确认自托管 Casdoor。当前代码包含 Compose 基础组件和 Go 集成测试，业务模块按下文计划交付。
+> **V2.3 决议**　[独立产品仓库](https://github.com/jhzhfree/eac) 采用 [工程布局](engineering/02-Repository-Architecture.md)、[编码规范](engineering/03-Coding-Standard.md) 和 [发布门禁](engineering/04-Contribution-Release.md)。[ADR-001](engineering/01-Identity-Selection.md) 确认自托管 Casdoor。[P1 试点实现与验收记录](P1-acceptance.md) 单独跟踪。
 
 ## 1. 产品定位与交付范围
 
