@@ -1,0 +1,16 @@
+{
+  "dependencies": {
+    "@vitejs/plugin-vue": "6.1.2",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vue": "3.5.47",
+    "vue-tsc": "3.4.3"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "type": "module"
+}
