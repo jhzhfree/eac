@@ -1,0 +1,28 @@
+services:
+  ticket-db:
+    extends:
+      file: compose.yaml
+      service: postgres
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_PASSWORD: ${PILOT_TICKET_PASSWORD:?}
+    volumes: [ticketdata:/var/lib/postgresql/data]
+    networks: [ticketnet]
+  tickets:
+    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    entrypoint: /tickets
+    user: "65534"
+    read_only: true
+    volumes: ["../../.pilot/tickets:/tickets:ro"]
+    networks: [ticketnet]
+    environment:
+      DATABASE_URL: postgres://tickets:${PILOT_TICKET_PASSWORD:?}@ticket-db/tickets?sslmode=disable
+      ACCOUNTS: '{"teamA":{"token":"${PILOT_ACCOUNT_A:?}","project":"support","write":true},"teamB":{"token":"${PILOT_ACCOUNT_B:?}","project":"support","write":false}}'
+    depends_on:
+      ticket-db:
+        condition: service_healthy
+networks:
+  ticketnet:
+    internal: true
+volumes:
+  ticketdata:

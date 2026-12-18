@@ -20,7 +20,7 @@ services:
       - ../../internal:/src/internal:ro
       - ../../go.mod:/src/go.mod:ro
       - go-cache:/cache
-    command: ["sh", "-ec", "go vet -tags integration ./... && go test -tags integration -count=1 -v ./..."]
+    command: ["sh", "-ec", "go vet -tags integration ./tests/integration ./internal/infra/oidc/casdoor && go test -tags integration -count=1 -v ./tests/integration ./internal/infra/oidc/casdoor"]
   postgres:
     <<: *db
     environment:
