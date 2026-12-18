@@ -71,7 +71,16 @@ func (in Input) check(op string) bool {
 }
 func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]ticket.Item, error) {
 	acct, ok := a.Accounts[name]
-	if !ok || len(acct.Token) < 32 {
+	if !ok {
+		return nil, denied
+	}
+	if a.OAuth.Account == name {
+		token, e := a.businessToken(ctx)
+		if e != nil {
+			return nil, e
+		}
+		acct.Token = token
+	} else if len(acct.Token) < 32 {
 		return nil, denied
 	}
 	path := "/tickets"

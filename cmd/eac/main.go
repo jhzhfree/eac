@@ -44,6 +44,14 @@ func main() {
 	if json.Unmarshal([]byte(env("ACCOUNTS")), &a.Accounts) != nil || json.Unmarshal([]byte(env("USER_ROLES")), &a.Users) != nil {
 		log.Fatal("identity configuration")
 	}
+	if profile := os.Getenv("BUSINESS_OAUTH"); profile != "" {
+		if json.Unmarshal([]byte(profile), &a.OAuth) != nil || !a.OAuth.Valid() {
+			log.Fatal("invalid business oauth")
+		}
+		if _, ok := a.Accounts[a.OAuth.Account]; !ok {
+			log.Fatal("unregistered account")
+		}
+	}
 	if b.Environment == "test" && a.Origin == "http://127.0.0.1:19090" {
 		for _, role := range []string{"author", "operator", "reviewer", "auditor", "user"} {
 			secret := env("PILOT_" + strings.ToUpper(role))

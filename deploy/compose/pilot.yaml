@@ -18,6 +18,7 @@ services:
       DATABASE_URL: postgres://eac:${EAC_PASSWORD:?}@postgres/eac?sslmode=disable
       STORAGE_KEY: ${PILOT_STORAGE:?}
       CACHE_ADDR: redis:6379
+      BUSINESS_OAUTH: ${BUSINESS_OAUTH:-}
       CACHE_PASSWORD: ${CACHE_PASSWORD:?}
       ORIGIN: http://127.0.0.1:19090
       ISSUER: http://127.0.0.1:19000

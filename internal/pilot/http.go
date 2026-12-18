@@ -42,6 +42,9 @@ func decode(r io.Reader, v any) error {
 func (a *App) Handler(static string) http.Handler {
 	a.initAuth()
 	mux := http.NewServeMux()
+	for _, path := range []string{"GET /admin/v1/connections", "POST /admin/v1/connections/authorize", "GET /admin/v1/connections/callback", "POST /admin/v1/connections/revoke"} {
+		mux.HandleFunc(path, a.connection)
+	}
 	mux.HandleFunc("GET /auth/login", a.login)
 	mux.HandleFunc("GET /auth/callback", a.login)
 	mux.HandleFunc("POST /auth/logout", a.login)

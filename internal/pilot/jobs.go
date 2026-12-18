@@ -13,7 +13,7 @@ import (
 )
 
 // StandardSchema adds job state to the existing single-enterprise ledger.
-const StandardSchema = `ALTER TABLE calls
+const StandardSchema = brokerSchema + `ALTER TABLE calls
  ADD COLUMN IF NOT EXISTS sealed bytea,
  ADD COLUMN IF NOT EXISTS expires timestamptz,
  ADD COLUMN IF NOT EXISTS due timestamptz,

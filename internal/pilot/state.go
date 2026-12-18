@@ -9,6 +9,7 @@ import (
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"github.com/redis/go-redis/v9"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -56,6 +57,8 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	OAuth                                           OAuthProfile
+	providerTransport                               http.RoundTripper
 	StorageKey                                      string
 	auth                                            auth
 	slots                                           slots
