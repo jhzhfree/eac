@@ -53,7 +53,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if !in.check(r.Operation) {
 		return out, invalid
 	}
-	if e = a.quota(ctx, p.ID, key); e != nil {
+	if e = a.admit(ctx, p.ID, key, r.Operation == "list" && ctx.Value(asyncKey{}) != true); e != nil {
 		return out, e
 	}
 	who := p.ID
@@ -113,8 +113,8 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if (err != nil && !errors.Is(err, redis.Nil)) || failures >= 5 {
 		return unavailable
 	}
-	if !a.slots.take(p.ID, key) {
-		return limited
+	if err := a.slots.acquire(ctx, p.ID, key, r.Operation == "list" && fence == 0); err != nil {
+		return err
 	}
 	defer a.slots.release(p.ID, key)
 	s, err := a.runtimeState(ctx)

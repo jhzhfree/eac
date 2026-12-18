@@ -40,6 +40,9 @@ func decode(r io.Reader, v any) error {
 	}
 	return nil
 }
+
+const toolCallPattern = "POST /v1/call/{service}/{tool}"
+
 func (a *App) Handler(static string) http.Handler {
 	a.initAuth()
 	mux := http.NewServeMux()
@@ -60,7 +63,7 @@ func (a *App) Handler(static string) http.Handler {
 	for _, path := range []string{"POST /admin/v1/federations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/workers", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
-	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
+	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
 		mux.HandleFunc(path, a.runtime)
 	}
 	mux.HandleFunc("GET /mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(405) })
@@ -85,9 +88,14 @@ func (a *App) Handler(static string) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 32768)
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" && !a.available(ctx) {
-			fail(w, unavailable)
-			return
+		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" {
+			// The tool handler always checks the epoch and readiness in its first
+			// snapshot query before authentication. Match the exact registered route.
+			_, pattern := mux.Handler(r)
+			if (pattern != toolCallPattern && !a.openGate(ctx)) || !a.issuerAvailable(ctx) {
+				fail(w, unavailable)
+				return
+			}
 		}
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})

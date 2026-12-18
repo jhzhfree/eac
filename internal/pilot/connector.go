@@ -150,21 +150,39 @@ func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]t
 }
 
 // Use one Redis clock for all three limits, even across replicas with clock skew.
-var quotaScript = redis.NewScript(`local now=redis.call('TIME')[1]
+var quotaScript = redis.NewScript(`local clock=redis.call('TIME')
+local now=clock[1]
 for i,k in ipairs(KEYS) do
     local bucket=k..':'..now
     local n=redis.call('INCR',bucket)
     if n==1 then redis.call('EXPIRE',bucket,2) end
-    if n>tonumber(ARGV[i]) then return 0 end
+    if n>tonumber(ARGV[i]) then
+        if i==3 then return tonumber(clock[2])-1000000 end
+        return 0
+    end
 end
 return 1`)
 
 func (a *App) quota(ctx context.Context, id, key string) error {
-	n, e := quotaScript.Run(ctx, a.Cache, []string{"tenant", "instance:" + id, "tool:" + key}, 500, 160, 320).Int()
-	if e != nil {
+	return a.admit(ctx, id, key, false)
+}
+
+// A synchronous read can wait once at a tool window boundary. Redis must
+// admit it against all three fresh counters before we reserve a call.
+func (a *App) admit(ctx context.Context, id, key string, read bool) error {
+	keys := []string{"tenant", "instance:" + id, "tool:" + key}
+	check := func() (int, error) { return quotaScript.Run(ctx, a.Cache, keys, 500, 160, 320).Int() }
+	n, err := check()
+	if err == nil && read && n < 0 && n >= -60000 {
+		if err = a.slots.waitWindow(ctx, time.Duration(-n)*time.Microsecond); err != nil {
+			return err
+		}
+		n, err = check()
+	}
+	if err != nil {
 		return unavailable
 	}
-	if n == 0 {
+	if n != 1 {
 		return limited
 	}
 	return nil

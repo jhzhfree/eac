@@ -177,6 +177,7 @@ func TestReplicaTraffic(t *testing.T) {
 			return v
 		}
 		rps := duration("EAC_RPS", 300)
+		successes := 0
 		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
 			count := seconds * rps
 			samples := make([]sample, count)
@@ -228,6 +229,7 @@ func TestReplicaTraffic(t *testing.T) {
 			sort.Slice(platforms, func(i, j int) bool { return platforms[i] < platforms[j] })
 			p95 := platforms[(len(platforms)*95-1)/100]
 			t.Logf("platform p95=%s p99=%s", p95, platforms[(len(platforms)*99-1)/100])
+			successes += len(platforms)
 			reportStages(t, samples)
 			if phase == 1 && p95 > 100*time.Millisecond {
 				t.Error("platform p95 exceeds 100ms")
@@ -236,6 +238,18 @@ func TestReplicaTraffic(t *testing.T) {
 				t.Fail()
 			}
 		}
+		// Check the ledger independently of the HTTP responses. Each successful
+		// read must have exactly one reservation and one completion event.
+		var completed, paired int
+		err := db.QueryRow(ctx, `WITH evidence AS (
+          SELECT target FROM events WHERE action IN ('authorized','result')
+          GROUP BY target HAVING count(*)=2 AND count(DISTINCT action)=2
+        ) SELECT count(*),count(e.target) FROM calls c LEFT JOIN evidence e ON e.target=c.id
+        WHERE c.tool='desk/list' AND status='SUCCESS'`).Scan(&completed, &paired)
+		if err != nil || completed != successes || paired != completed {
+			t.Fatalf("responses=%d completed=%d paired=%d err=%v", successes, completed, paired, err)
+		}
+		t.Logf("verified %d successful reads with paired audit events", paired)
 	}
 	if _, e = db.Exec(ctx, `UPDATE control SET data=jsonb_set(data,'{Blocked,device/agent0}','true')`); e != nil {
 		t.Fatal(e)

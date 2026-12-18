@@ -153,3 +153,37 @@ func BenchmarkAuthorizedCatalog(b *testing.B) {
 		a.catalog(s, Identity{ID: "a0000"}, "svc", nil)
 	}
 }
+
+func TestCallRecoveryFence(t *testing.T) {
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write(w, 200, M{"keys": []M{{"kty": "RSA", "n": "AQAB", "e": "AQAB"}}})
+	}))
+	defer provider.Close()
+	old := keyClient
+	keyClient = provider.Client()
+	defer func() { keyClient = old }()
+	db := isolatedDB(t)
+	a := App{DB: db, Strict: true, Epoch: "test", IDP: provider.URL}
+	handler := a.Handler(t.TempDir())
+	if _, err := db.Exec(t.Context(), ProductionSchema); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		ready bool
+		epoch string
+		want  int
+	}{
+		{false, "test", 503}, {true, "test", 401}, {true, "changed", 503}, {false, "test", 503},
+	} {
+		if _, err := db.Exec(t.Context(), "UPDATE eac_guard SET ready=$1,epoch=$2", step.ready, step.epoch); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/v1/call/desk/list", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != step.want {
+			t.Fatalf("gate %+v got %d", step, out.Code)
+		}
+	}
+}
