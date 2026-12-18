@@ -51,6 +51,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	auth                                            auth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client

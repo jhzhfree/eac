@@ -29,3 +29,6 @@ for name, key in [("pilot-web", "WEB_SECRET"), ("pilot-a", "CLIENT_A"), ("pilot-
                    signinMethods=[dict(name="Password", displayName="Password", rule="All")])
     config["applications"].append(app)
 seed.write_text(json.dumps(config))
+if "PILOT_USERS" not in data:
+    with env.open("a") as file:
+        print("PILOT_USERS='{}'", file=file)

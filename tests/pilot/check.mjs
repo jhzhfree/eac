@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict'
+import {connect,enroll} from '../../sdk/typescript/pilot.mts'
+import {randomUUID} from 'node:crypto'
+process.loadEnvFile('deploy/compose/.env')
+const env=process.env, base='http://127.0.0.1:19090'
+const author=env.PILOT_AUTHOR,reviewer=env.PILOT_REVIEWER,op=env.PILOT_OPERATOR
+async function api(token,path,body,expected=200,headers={}){
+ const r=await fetch(base+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',...headers},body:body?JSON.stringify(body):undefined})
+ const data=await r.json()
+ assert.equal(r.status,expected,[path,body?.Action,data.code].join(' '))
+ return data
+}
+const state=async()=>(await api(author,'/admin/v1/state')).state
+async function cmd(actor,Action,ID='',data={},status=200){
+ return api(actor,'/admin/v1/commands',{Version:(await state()).Version,Reason:'pilot regression',Action,ID,...data},status)
+}
+const name='desk'+randomUUID().slice(0,8)
+const system={Code:name,Name:'Service desk',Owner:'IT',Category:'ITSM',Environment:'test',Zone:'desk'}
+await cmd(author,'system','',{System:system})
+await api(reviewer,'/admin/v1/probe',{Account:'teamA'})
+const releases={}
+for(const tool of ['create','list']){
+ const {id}=await cmd(author,'candidate','',{Manifest:{System:name,Service:name,Tool:tool,Operation:tool,Description:'Ticket '+tool,Tag:'pilot'}})
+ await cmd(author,'approve',id,{},403)
+ await cmd(reviewer,'approve',id)
+ await cmd(op,'activate',id)
+ releases[tool]=id
+}
+console.log('PASS: system, probe, review and activation')
+const grants={},tokens={}
+for(const id of ['a','b']){
+ const ID='pilot-'+id
+ if(!(await state()).Devices[ID]){
+ const {invitation}=await cmd(op,'invite',ID,{Device:{Agent:ID,App:'desk',Owner:'IT',Organization:'support',Platform:'test',Client:ID,Subject:'admin/'+ID}})
+ tokens[id]=await enroll(base,ID,invitation)
+ await api('','/enroll',{Action:'start',ID,Invitation:invitation,PublicKey:'00'.repeat(32)},403)
+ }else tokens[id]=(await cmd(op,'rotate',ID)).value
+ for(const tool of id==='a'?['list','create']:['list']){
+ const {id:sub}=await cmd(author,'subscribe','',{Grant:{Instance:ID,Release:releases[tool],Account:id==='a'?'teamA':'teamB',Expires:Math.floor(Date.now()/1000)+3600,Action:'both'}})
+ await cmd(reviewer,'grant',sub)
+ grants[id+tool]=sub
+ }
+}
+console.log('PASS: enrollment/rotation and subscription')
+const catalog='/v1/catalog/'+name,create='/v1/call/'+name+'/create'
+async function jwt(resource){
+ const r=await fetch('http://127.0.0.1:19000/api/login/oauth/access_token',{method:'POST',body:new URLSearchParams({client_id:'pilot-a',client_secret:env.PILOT_CLIENT_A,grant_type:'client_credentials',resource})})
+ const jwt=(await r.json()).access_token
+ assert.ok(jwt,'missing Casdoor access token');return jwt
+}
+await api(await jwt('https://other.example/runtime'),catalog,null,401)
+assert.equal((await api(await jwt('https://eac.example/runtime'),catalog)).length,2)
+await api(tokens.a,'/admin/v1/state',null,401)
+assert.equal((await api(tokens.b,catalog)).length,1)
+const input={title:'Network support',key:randomUUID()}
+await api(tokens.b,create,input,403)
+await api(tokens.a,create,{...input,project:'forged'},400)
+console.log('PASS: real JWT, wrong audience, admin separation, out-of-scope denial')
+const results=await Promise.all(Array.from({length:50},async()=>{
+ const r=await fetch(base+create,{method:'POST',headers:{Authorization:'Bearer '+tokens.a,'Content-Type':'application/json'},body:JSON.stringify(input)})
+ assert.ok([200,202].includes(r.status),'write HTTP '+r.status);return r.json()
+}))
+assert.equal(new Set(results.map(x=>x.invocationId)).size,1)
+const result=await api(tokens.a,'/v1/status/'+results[0].invocationId)
+assert.equal(result.status,'SUCCESS');assert.ok(result.ticketId)
+await api(tokens.b,'/v1/status/'+result.invocationId,null,403)
+await api(tokens.a,create,{...input,title:'changed'},409)
+console.log('PASS: 50 writes, one invocation, ticket',result.ticketId)
+const client=await connect(base,name,tokens.a)
+try{
+ assert.equal((await client.listTools()).tools.length,2)
+ const dup=await client.callTool({name:'create',arguments:input})
+ assert.equal(JSON.parse(dup.content[0].text).ticketId,result.ticketId)
+ const list=await client.callTool({name:'list',arguments:{}})
+ assert.equal(JSON.parse(list.content[0].text).items.filter(x=>x.ticketId===result.ticketId).length,1)
+ await cmd(op,'revoke',grants.acreate)
+ assert.equal((await client.listTools()).tools.length,1)
+ assert.equal((await client.callTool({name:'create',arguments:input})).isError,true)
+}finally{await client.close()}
+await api(tokens.a,create,input,403)
+await cmd(op,'block','system/'+name)
+assert.equal((await api(tokens.a,catalog)).length,0)
+await api(author,'/admin/v1/events',null,403)
+const events=await api(env.PILOT_AUDITOR,'/admin/v1/events')
+assert.ok(events.some(x=>x.target===result.invocationId&&x.action==='result'))
+assert.ok(!JSON.stringify(events).includes(tokens.a))
+console.log('PASS: official MCP SDK, cross-protocol replay, revocation, audit, emergency stop')

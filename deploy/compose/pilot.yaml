@@ -1,4 +1,40 @@
 services:
+  eac:
+    image: golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    entrypoint: /eac
+    user: "65534"
+    read_only: true
+    ports: ["127.0.0.1:19090:8080"]
+    networks: [default, ticketnet]
+    volumes:
+      - ../../.pilot/eac:/eac:ro
+      - ../../web/apps/console/dist:/web:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      casdoor: {condition: service_healthy}
+      tickets: {condition: service_started}
+    environment:
+      DATABASE_URL: postgres://eac:${EAC_PASSWORD:?}@postgres/eac?sslmode=disable
+      CACHE_ADDR: redis:6379
+      CACHE_PASSWORD: ${CACHE_PASSWORD:?}
+      ORIGIN: http://127.0.0.1:19090
+      ISSUER: http://127.0.0.1:19000
+      IDP_INTERNAL: http://casdoor:8000
+      WEB_SECRET: ${PILOT_WEB_SECRET:?}
+      AUDIENCE: https://eac.example/runtime
+      USER_ROLES: '${PILOT_USERS:?}'
+      PILOT_AUTHOR: ${PILOT_AUTHOR:?}
+      PILOT_OPERATOR: ${PILOT_OPERATOR:?}
+      PILOT_REVIEWER: ${PILOT_REVIEWER:?}
+      PILOT_AUDITOR: ${PILOT_AUDITOR:?}
+      PILOT_USER: ${PILOT_USER:?}
+      BACKEND: http://tickets:8080
+      NETWORK: 172.16.0.0/12
+      ZONE: desk
+      ENVIRONMENT: test
+      ENABLE_WRITES: "yes"
+      ACCOUNTS: '{"teamA":{"token":"${PILOT_ACCOUNT_A:?}","project":"support","write":true},"teamB":{"token":"${PILOT_ACCOUNT_B:?}","project":"support","write":false}}'
   ticket-db:
     extends:
       file: compose.yaml

@@ -1,0 +1,308 @@
+package pilot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/jhzhfree/eac/internal/iam"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+func write(w http.ResponseWriter, status int, x any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(x)
+}
+func fail(w http.ResponseWriter, e error) {
+	status := map[error]int{invalid: 400, denied: 403, unauthorized: 401, conflict: 409, mismatch: 409, limited: 429, downstream: 502, business: 422}[e]
+	if status == 0 {
+		status = 503
+		e = unavailable
+	}
+	if status == 401 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	write(w, status, M{"code": e.Error(), "traceId": w.Header().Get("X-Trace-Id")})
+}
+func decode(r io.Reader, v any) error {
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		return invalid
+	}
+	return nil
+}
+func (a *App) Handler(static string) http.Handler {
+	a.initAuth()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth/login", a.login)
+	mux.HandleFunc("GET /auth/callback", a.login)
+	mux.HandleFunc("POST /auth/logout", a.login)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if a.DB.Ping(r.Context()) != nil || a.Cache.Ping(r.Context()).Err() != nil {
+			fail(w, unavailable)
+			return
+		}
+		write(w, 200, M{"ready": true})
+	})
+	for _, path := range []string{"GET /admin/v1/state", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+		mux.HandleFunc(path, a.admin)
+	}
+	for _, path := range []string{"GET /v1/catalog/{service}", "POST /v1/call/{service}/{tool}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
+		mux.HandleFunc(path, a.runtime)
+	}
+	mux.HandleFunc("GET /mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(405) })
+	mux.Handle("GET /", http.FileServer(http.Dir(static)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Trace-Id", iam.ID())
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		if o := r.Header.Get("Origin"); o != "" && o != a.Origin {
+			fail(w, denied)
+			return
+		}
+		if r.Method == "POST" && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			fail(w, invalid)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32768)
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+func (a *App) reject(w http.ResponseWriter, r *http.Request, u string, e error) {
+	if a.event(r.Context(), u, "reject", w.Header().Get("X-Trace-Id"), M{"reason": e.Error(), "route": r.Pattern}) != nil {
+		e = unavailable
+	}
+	fail(w, e)
+}
+func (a *App) admin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := Actor{"enroll", "enroll"}
+	if r.URL.Path != "/enroll" {
+		var e error
+		u, e = a.actor(r)
+		if e != nil {
+			a.reject(w, r, "anonymous", e)
+			return
+		}
+	}
+	reject := func(e error) { a.reject(w, r, u.ID, e) }
+	switch r.URL.Path {
+	case "/admin/v1/events":
+		if u.Role != "auditor" {
+			reject(denied)
+			return
+		}
+		v, e := a.report(ctx, true)
+		if e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, v)
+	case "/admin/v1/state":
+		s, e := a.state(ctx)
+		if e != nil {
+			reject(unavailable)
+			return
+		}
+		for id, d := range s.Devices {
+			d.Credential.KeyHash = ""
+			d.Credential.Challenge = ""
+			d.Credential.Invitation = ""
+			s.Devices[id] = d
+		}
+		for id, g := range s.Grants {
+			if u.Role == "user" && g.Delegate != u.ID {
+				delete(s.Grants, id)
+			}
+		}
+		stats, e := a.report(ctx, false)
+		if e != nil {
+			reject(e)
+			return
+		}
+		accounts := M{}
+		for name, x := range a.Accounts {
+			accounts[name] = M{"project": x.Project, "write": x.Write}
+		}
+		write(w, 200, M{"actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+	case "/admin/v1/probe":
+		if u.Role != "reviewer" {
+			reject(denied)
+			return
+		}
+		var body struct{ Account string }
+		if decode(r.Body, &body) != nil {
+			reject(invalid)
+			return
+		}
+		if a.event(ctx, u.ID, "probe", body.Account, M{"mode": "read-only"}) != nil {
+			reject(unavailable)
+			return
+		}
+		if _, e := a.send(ctx, body.Account, "", "probe", "", Input{}); e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, M{"mode": "read-only", "ok": true})
+	default:
+		var c Command
+		if decode(r.Body, &c) != nil {
+			reject(invalid)
+			return
+		}
+		if u.Role == "enroll" {
+			if !valid(c.ID) {
+				reject(invalid)
+				return
+			}
+			c.Reason = "device enrollment"
+			u.ID = c.ID
+		}
+		result, e := a.change(ctx, u, c)
+		if e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, result)
+	}
+}
+func schema(op string) M {
+	props := M{"page": M{"type": "integer", "minimum": 0, "maximum": 5}}
+	req := []string{}
+	if op == "create" {
+		props = M{"title": M{"type": "string", "maxLength": 240}, "key": M{"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"}}
+		req = []string{"title", "key"}
+	}
+	return M{"type": "object", "properties": props, "required": req, "additionalProperties": false}
+}
+func (a *App) catalog(s State, p Identity, service string, q map[string][]string) []M {
+	items := []M{}
+	for key := range s.Active {
+		r, _, _, ok := s.permit(p.ID, key, "discover", p.Delegate, time.Now().Unix())
+		if !ok || r.Service != service || !a.current(&s, r) {
+			continue
+		}
+		risk := "R0"
+		if r.Operation == "create" {
+			risk = "R1"
+		}
+		skip := false
+		for field, value := range map[string]string{"system": r.System, "risk": risk, "tag": r.Tag} {
+			if v := q[field]; len(v) > 0 && v[0] != value {
+				skip = true
+			}
+		}
+		if !skip {
+			items = append(items, M{"name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i]["name"].(string) < items[j]["name"].(string) })
+	return items
+}
+func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	s, e := a.state(ctx)
+	if e != nil {
+		fail(w, unavailable)
+		return
+	}
+	p, e := a.identify(r, s)
+	if e != nil {
+		a.reject(w, r, "anonymous", e)
+		return
+	}
+	service := r.PathValue("service")
+	var x Result
+	switch r.Pattern {
+	case "GET /v1/catalog/{service}":
+		write(w, 200, a.catalog(s, p, service, r.URL.Query()))
+		return
+	case "GET /v1/status/{id}":
+		x, e = a.status(ctx, p, r.PathValue("id"))
+	case "POST /mcp/{service}":
+		a.rpc(w, r, s, p, service)
+		return
+	default:
+		var in Input
+		if decode(r.Body, &in) != nil {
+			a.reject(w, r, p.ID, invalid)
+			return
+		}
+		if k := r.Header.Get("Idempotency-Key"); k != "" {
+			if in.Key != "" && in.Key != k {
+				fail(w, invalid)
+				return
+			}
+			in.Key = k
+		}
+		x, e = a.call(ctx, p, service+"/"+r.PathValue("tool"), in)
+	}
+	if e != nil {
+		a.reject(w, r, p.ID, e)
+		return
+	}
+	status := 200
+	if x.Status == "UNKNOWN" || x.Status == "RUNNING" {
+		status = 202
+	}
+	write(w, status, x)
+}
+
+// The pilot implements stateless Streamable HTTP with JSON responses only.
+func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, service string) {
+	var m struct {
+		JSONRPC, Method string
+		ID, Params      json.RawMessage
+	}
+	if decode(r.Body, &m) != nil || m.JSONRPC != "2.0" {
+		fail(w, invalid)
+		return
+	}
+	if len(m.ID) == 0 {
+		w.WriteHeader(202)
+		return
+	}
+	reply := M{"id": m.ID, "jsonrpc": "2.0"}
+	switch m.Method {
+	case "initialize":
+		var init struct{ ProtocolVersion string }
+		json.Unmarshal(m.Params, &init)
+		version := "2025-11-25"
+		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
+			version = init.ProtocolVersion
+		}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "0.1.0"}, "capabilities": M{"tools": M{}}}
+	case "ping":
+		reply["result"] = M{}
+	case "tools/list":
+		reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
+	case "tools/call":
+		var params struct {
+			Name      string
+			Arguments json.RawMessage
+		}
+		var in Input
+		if json.Unmarshal(m.Params, &params) != nil || !valid(params.Name) || len(params.Arguments) > 0 && decode(bytes.NewReader(params.Arguments), &in) != nil {
+			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
+			break
+		}
+		x, e := a.call(r.Context(), p, service+"/"+params.Name, in)
+		raw, _ := json.Marshal(x)
+		if e != nil {
+			a.event(r.Context(), p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": e.Error()})
+			raw = []byte(e.Error())
+		}
+		reply["result"] = M{"content": []M{{"type": "text", "text": string(raw)}}, "isError": e != nil}
+	default:
+		reply["error"] = M{"code": -32601, "message": "Method not found"}
+	}
+	write(w, 200, reply)
+}
