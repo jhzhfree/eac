@@ -57,14 +57,12 @@ func (cfg replicaConfig) start(t *testing.T) string {
 }
 
 // The timing trailer exists only in the isolated benchmark binary.
-type upstreamTime struct{}
 type measuredBackend struct{ *Backend }
 
 func (b measuredBackend) Execute(req *http.Request) (*http.Response, error) {
-	total := req.Context().Value(upstreamTime{}).(*time.Duration)
 	start := time.Now()
 	res, err := b.Backend.Execute(req)
-	*total += time.Since(start)
+	observe(req.Context(), backendStage, start)
 	return res, err
 }
 func TestCapacityChild(t *testing.T) {
@@ -88,6 +86,7 @@ func TestCapacityChild(t *testing.T) {
 	if err != nil {
 		t.Fatal("invalid database configuration")
 	}
+	opts.ConnConfig.Tracer = dbTiming{}
 	opts.ConnConfig.RuntimeParams["search_path"] = cfg.Schema
 	db, err := pgxpool.NewWithConfig(t.Context(), opts)
 	if err != nil {
@@ -96,8 +95,9 @@ func TestCapacityChild(t *testing.T) {
 	defer db.Close()
 	cache := redis.NewClient(&redis.Options{Addr: os.Getenv("EAC_TEST_REDIS")})
 	defer cache.Close()
+	cache.AddHook(cacheTiming{})
 	// Only the child process trusts the mock's certificate for online probes.
-	keyClient = backend.client
+	keyClient = &http.Client{Transport: issuerTiming{backend.client.Transport}, Timeout: 2 * time.Second}
 	app := &App{Strict: true, Epoch: "capacity", IDP: cfg.Endpoint, DB: db, Cache: cache, Backend: backend, Transport: measuredBackend{backend}, Accounts: cfg.Accounts}
 	handler := app.Handler(t.TempDir())
 	file := os.NewFile(3, "listener")
@@ -108,11 +108,13 @@ func TestCapacityChild(t *testing.T) {
 	file.Close()
 	server := http.Server{ReadHeaderTimeout: time.Second * 4, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		var upstream time.Duration
+		var stages stageTimes
 		w.Header().Add("Trailer", "X-Platform-Ns")
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), upstreamTime{}, &upstream)))
-		if upstream > 0 {
+		w.Header().Add("Trailer", "X-Test-Stages")
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), stageKey{}, &stages)))
+		if upstream := stages[backendStage]; upstream > 0 {
 			w.Header().Set("X-Platform-Ns", strconv.FormatInt(int64(time.Since(start)-upstream), 10))
+			w.Header().Set("X-Test-Stages", stages.encode())
 		}
 	})}
 	if err := server.Serve(ln); err != nil {

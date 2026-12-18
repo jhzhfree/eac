@@ -23,6 +23,7 @@ import (
 )
 
 type sample struct {
+	stages            stageTimes
 	elapsed, platform time.Duration
 	status            int
 }
@@ -109,7 +110,7 @@ func TestReplicaTraffic(t *testing.T) {
 	transport := &http.Transport{MaxIdleConnsPerHost: 48}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Timeout: 4 * time.Second, Transport: transport}
-	call := func(ctx context.Context, i int, path, body string) (int, []byte, time.Duration) {
+	call := func(ctx context.Context, i int, path, body string, stages *stageTimes) (int, []byte, time.Duration) {
 		method := "GET"
 		if body != "" {
 			method = "POST"
@@ -119,20 +120,23 @@ func TestReplicaTraffic(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+keys[i%len(keys)])
 		res, e := client.Do(req)
 		if e != nil {
-			return 0, nil, 0
+			return -2, nil, 0
 		}
 		defer res.Body.Close()
 		data, e := io.ReadAll(res.Body)
 		if e != nil {
-			return 0, nil, 0
+			return -2, nil, 0
+		}
+		if stages != nil {
+			*stages = decodeStages(res.Trailer.Get("X-Test-Stages"))
 		}
 		ns, _ := strconv.ParseInt(res.Trailer.Get("X-Platform-Ns"), 10, 64)
 		return res.StatusCode, data, time.Duration(ns)
 	}
-	if status, data, _ := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", ""); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
+	if status, data, _ := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", "", nil); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
 		t.Fatal("catalog page", status)
 	}
-	if status, _, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", ""); status != 400 {
+	if status, _, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", "", nil); status != 400 {
 		t.Fatal("pagination bound")
 	}
 	var wg sync.WaitGroup
@@ -190,15 +194,18 @@ func TestReplicaTraffic(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					defer func() { <-sem }()
-					status, data, platform := call(ctx, i, "/v1/call/desk/list", "{}")
+					var stages stageTimes
+					late := time.Since(due)
+					status, data, platform := call(ctx, i, "/v1/call/desk/list", "{}", &stages)
+					stages[launchStage] = late
 					elapsed := time.Since(due)
 					if status == 200 {
 						var out Result
-						if platform <= 0 || platform > elapsed || json.Unmarshal(data, &out) != nil || out.Status != "SUCCESS" || len(out.Items) != 10 {
+						if stages[backendStage] <= 0 || platform <= 0 || platform > elapsed || json.Unmarshal(data, &out) != nil || out.Status != "SUCCESS" || len(out.Items) != 10 {
 							status = -1
 						}
 					}
-					samples[i] = sample{elapsed, platform, status}
+					samples[i] = sample{stages, elapsed, platform, status}
 				}()
 			}
 			wg.Wait()
@@ -221,6 +228,7 @@ func TestReplicaTraffic(t *testing.T) {
 			sort.Slice(platforms, func(i, j int) bool { return platforms[i] < platforms[j] })
 			p95 := platforms[(len(platforms)*95-1)/100]
 			t.Logf("platform p95=%s p99=%s", p95, platforms[(len(platforms)*99-1)/100])
+			reportStages(t, samples)
 			if phase == 1 && p95 > 100*time.Millisecond {
 				t.Error("platform p95 exceeds 100ms")
 			}
