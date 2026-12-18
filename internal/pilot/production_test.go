@@ -95,11 +95,17 @@ func TestGatedRecovery(t *testing.T) {
 	if _, e = db.Exec(ctx, "UPDATE eac_guard SET ready=true"); e != nil || !a.openGate(ctx) {
 		t.Fatal("open", e)
 	}
+	if _, err := a.runtimeState(ctx); err != nil {
+		t.Fatal("active snapshot", err)
+	}
 	if _, e = a.Rekey(ctx, ""); e == nil {
 		t.Fatal("live rekey")
 	}
 	if _, e = db.Exec(ctx, "UPDATE eac_guard SET epoch=gen_random_uuid()::text"); e != nil || a.openGate(ctx) {
 		t.Fatal("stale replica", e)
+	}
+	if _, err := a.runtimeState(ctx); err != unavailable {
+		t.Fatal("cached snapshot survived epoch change", err)
 	}
 	a.Strict = false
 	var status string

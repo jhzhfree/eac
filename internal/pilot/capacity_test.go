@@ -23,8 +23,8 @@ import (
 )
 
 type sample struct {
-	elapsed time.Duration
-	status  int
+	elapsed, platform time.Duration
+	status            int
 }
 
 // The three handlers have separate slots and caches, sharing the authoritative database.
@@ -35,8 +35,15 @@ func TestReplicaTraffic(t *testing.T) {
 	}
 	ctx := t.Context()
 	db := isolatedDB(t)
+	if _, err := db.Exec(ctx, ProductionSchema+"UPDATE eac_guard SET ready=true,epoch='capacity'"); err != nil {
+		t.Fatal(err)
+	}
 	var writes atomic.Int32
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/jwks" {
+			write(w, 200, M{"keys": []M{{"kty": "RSA", "n": "AQAB", "e": "AQAB"}}})
+			return
+		}
 		who := r.URL.Query().Get("requester")
 		n := 10
 		if r.Method == "POST" {
@@ -60,7 +67,7 @@ func TestReplicaTraffic(t *testing.T) {
 	backend.Client().Transport.(*http.Transport).MaxIdleConnsPerHost = 48
 	b := &Backend{Environment: "test", Zone: "test", Endpoint: backend.URL, client: backend.Client(), Writes: true}
 	accounts := map[string]ticket.Account{"desk": {Token: iam.ID(), Project: "it", Write: true}}
-	var servers []*httptest.Server
+	var servers []string
 	a := &App{DB: db, Backend: b}
 	s, e := a.state(ctx)
 	if e != nil {
@@ -85,40 +92,47 @@ func TestReplicaTraffic(t *testing.T) {
 	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
 		t.Fatal(e)
 	}
+	capacity := os.Getenv("EAC_CAPACITY") == "1"
 	for range 3 {
+		if capacity {
+			cfg := replicaConfig{backend.URL, db.Config().ConnConfig.RuntimeParams["search_path"], backend.Certificate().Raw, accounts}
+			servers = append(servers, cfg.start(t))
+			continue
+		}
 		c := redis.NewClient(&redis.Options{Addr: cache})
 		defer c.Close()
 		app := &App{DB: db, Cache: c, Backend: b, Accounts: accounts}
 		server := httptest.NewServer(app.Handler(t.TempDir()))
 		defer server.Close()
-		servers = append(servers, server)
+		servers = append(servers, server.URL)
 	}
 	transport := &http.Transport{MaxIdleConnsPerHost: 48}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Timeout: 4 * time.Second, Transport: transport}
-	call := func(ctx context.Context, i int, path, body string) (int, []byte) {
+	call := func(ctx context.Context, i int, path, body string) (int, []byte, time.Duration) {
 		method := "GET"
 		if body != "" {
 			method = "POST"
 		}
-		req, _ := http.NewRequestWithContext(ctx, method, servers[i%3].URL+path, bytes.NewBufferString(body))
+		req, _ := http.NewRequestWithContext(ctx, method, servers[i%3]+path, bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+keys[i%len(keys)])
 		res, e := client.Do(req)
 		if e != nil {
-			return 0, nil
+			return 0, nil, 0
 		}
 		defer res.Body.Close()
 		data, e := io.ReadAll(res.Body)
 		if e != nil {
-			return 0, nil
+			return 0, nil, 0
 		}
-		return res.StatusCode, data
+		ns, _ := strconv.ParseInt(res.Trailer.Get("X-Platform-Ns"), 10, 64)
+		return res.StatusCode, data, time.Duration(ns)
 	}
-	if status, data := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", ""); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
+	if status, data, _ := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", ""); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
 		t.Fatal("catalog page", status)
 	}
-	if status, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", ""); status != 400 {
+	if status, _, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", ""); status != 400 {
 		t.Fatal("pagination bound")
 	}
 	var wg sync.WaitGroup
@@ -127,7 +141,7 @@ func TestReplicaTraffic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req, _ := http.NewRequestWithContext(ctx, "POST", servers[i%3].URL+"/v1/call/desk/create", strings.NewReader(`{"key":"same","title":"test"}`))
+			req, _ := http.NewRequestWithContext(ctx, "POST", servers[i%3]+"/v1/call/desk/create", strings.NewReader(`{"key":"same","title":"test"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+keys[0])
 			resp, err := client.Do(req)
@@ -145,7 +159,9 @@ func TestReplicaTraffic(t *testing.T) {
 	if writes.Load() != 1 || bad.Load() != 0 {
 		t.Fatal("cross replica replay", writes.Load(), bad.Load())
 	}
-	if os.Getenv("EAC_CAPACITY") == "1" {
+	if capacity {
+		// Separate the write replay fixture from the read-only quota window.
+		time.Sleep(2 * time.Second)
 		duration := func(key string, def int) int {
 			if os.Getenv(key) == "" {
 				return def
@@ -174,16 +190,25 @@ func TestReplicaTraffic(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					defer func() { <-sem }()
-					status, _ := call(ctx, i, "/v1/call/desk/list", "{}")
-					samples[i] = sample{time.Since(due), status}
+					status, data, platform := call(ctx, i, "/v1/call/desk/list", "{}")
+					elapsed := time.Since(due)
+					if status == 200 {
+						var out Result
+						if platform <= 0 || platform > elapsed || json.Unmarshal(data, &out) != nil || out.Status != "SUCCESS" || len(out.Items) != 10 {
+							status = -1
+						}
+					}
+					samples[i] = sample{elapsed, platform, status}
 				}()
 			}
 			wg.Wait()
 			latencies := make([]time.Duration, 0, count)
+			platforms := make([]time.Duration, 0, count)
 			fail := map[int]int{}
 			for _, v := range samples {
 				if v.status == 200 {
 					latencies = append(latencies, v.elapsed)
+					platforms = append(platforms, v.platform)
 				} else {
 					fail[v.status]++
 				}
@@ -192,7 +217,13 @@ func TestReplicaTraffic(t *testing.T) {
 			if len(latencies) == 0 {
 				t.Fatal(fail)
 			}
-			t.Logf("phase=%d requests=%d elapsed=%s p95=%s p99=%s errors=%v", phase, count, time.Since(start), latencies[len(latencies)*95/100], latencies[len(latencies)*99/100], fail)
+			t.Logf("phase=%d requests=%d elapsed=%s p95=%s p99=%s errors=%v", phase, count, time.Since(start), latencies[(len(latencies)*95-1)/100], latencies[(len(latencies)*99-1)/100], fail)
+			sort.Slice(platforms, func(i, j int) bool { return platforms[i] < platforms[j] })
+			p95 := platforms[(len(platforms)*95-1)/100]
+			t.Logf("platform p95=%s p99=%s", p95, platforms[(len(platforms)*99-1)/100])
+			if phase == 1 && p95 > 100*time.Millisecond {
+				t.Error("platform p95 exceeds 100ms")
+			}
 			if len(fail) > 0 {
 				t.Fail()
 			}
@@ -202,7 +233,7 @@ func TestReplicaTraffic(t *testing.T) {
 		t.Fatal(e)
 	}
 	for i := range 3 {
-		req, _ := http.NewRequestWithContext(ctx, "GET", servers[i].URL+"/v1/catalog/desk", nil)
+		req, _ := http.NewRequestWithContext(ctx, "GET", servers[i]+"/v1/catalog/desk", nil)
 		req.Header.Set("Authorization", "Bearer "+keys[0])
 		resp, e := client.Do(req)
 		if e != nil {

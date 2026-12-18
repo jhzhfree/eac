@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/redis/go-redis/v9"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 )
 
@@ -33,7 +33,7 @@ func (b *Backend) Init() error {
 		return invalid
 	}
 	b.client = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{
-		MaxConnsPerHost: 32, IdleConnTimeout: 20 * time.Second,
+		MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 20 * time.Second,
 		DialContext: func(ctx context.Context, proto, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil || host != u.Hostname() {
@@ -148,9 +148,19 @@ func (a *App) send(ctx context.Context, name, who, op, id string, in Input) ([]t
 	start := min(len(items), 10*in.Page)
 	return items[start:min(len(items), start+10)], nil
 }
+
+// Use one Redis clock for all three limits, even across replicas with clock skew.
+var quotaScript = redis.NewScript(`local now=redis.call('TIME')[1]
+for i,k in ipairs(KEYS) do
+    local bucket=k..':'..now
+    local n=redis.call('INCR',bucket)
+    if n==1 then redis.call('EXPIRE',bucket,2) end
+    if n>tonumber(ARGV[i]) then return 0 end
+end
+return 1`)
+
 func (a *App) quota(ctx context.Context, id, key string) error {
-	// A single tenant and connector share the outer ceiling.
-	n, e := a.Cache.Eval(ctx, `for i,k in ipairs(KEYS) do local v=redis.call('INCR',k); if v==1 then redis.call('EXPIRE',k,2) end; if v>tonumber(ARGV[i]) then return 0 end end; return 1`, []string{"tenant:" + second(), "instance:" + id + ":" + second(), "tool:" + key + ":" + second()}, 500, 160, 320).Int()
+	n, e := quotaScript.Run(ctx, a.Cache, []string{"tenant", "instance:" + id, "tool:" + key}, 500, 160, 320).Int()
 	if e != nil {
 		return unavailable
 	}
@@ -159,4 +169,3 @@ func (a *App) quota(ctx context.Context, id, key string) error {
 	}
 	return nil
 }
-func second() string { return strconv.FormatInt(time.Now().Unix(), 10) }

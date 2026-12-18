@@ -50,7 +50,7 @@ func (a *App) openGate(ctx context.Context) bool {
 	return a.Epoch != "" && a.DB.QueryRow(ctx, "SELECT ready AND epoch=$1 AND schema_version=1 AND NOT pg_is_in_recovery() FROM eac_guard WHERE id=1", a.Epoch).Scan(&ok) == nil && ok
 }
 
-var keyClient = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var keyClient = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (a *App) online(ctx context.Context) bool {
 	if !a.Strict {
@@ -90,6 +90,10 @@ func (a *App) available(ctx context.Context) bool {
 	if !a.openGate(ctx) {
 		return false
 	}
+	return a.issuerAvailable(ctx)
+}
+
+func (a *App) issuerAvailable(ctx context.Context) bool {
 	if a.online(ctx) {
 		return true
 	}
@@ -114,7 +118,18 @@ func (a *App) runtimeState(ctx context.Context) (State, error) {
 	}
 	var next snapshot
 	var data []byte
-	err := a.DB.QueryRow(ctx, `SELECT generation::text, CASE WHEN generation::text<>$1 THEN data END FROM control WHERE id=1`, stamp).Scan(&next.stamp, &data)
+	const read = `SELECT generation::text, CASE WHEN generation::text<>$1 THEN data END FROM control WHERE id=1`
+	query := read
+	args := []any{stamp}
+	if a.Strict {
+		if a.Epoch == "" {
+			return State{}, unavailable
+		}
+		// Bind the recovery fence and authorization snapshot to the same transaction snapshot.
+		query += ` AND EXISTS (SELECT 1 FROM eac_guard WHERE id=1 AND ready AND epoch=$2 AND schema_version=1 AND NOT pg_is_in_recovery())`
+		args = append(args, a.Epoch)
+	}
+	err := a.DB.QueryRow(ctx, query, args...).Scan(&next.stamp, &data)
 	if err != nil {
 		return State{}, unavailable
 	}

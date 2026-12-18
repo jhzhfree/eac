@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
+	"github.com/redis/go-redis/v9"
 	"time"
 )
 
@@ -104,10 +105,12 @@ func emptyRandom(k string) string {
 	return k
 }
 func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result, fence int64, policy string) error {
-	if !a.available(ctx) {
+	// runtimeState checks the gate again after the issuer probe.
+	if !a.issuerAvailable(ctx) {
 		return unavailable
 	}
-	if n, err := a.Cache.Get(ctx, "failures").Int(); err == nil && n >= 5 {
+	failures, err := a.Cache.Get(ctx, "failures").Int()
+	if (err != nil && !errors.Is(err, redis.Nil)) || failures >= 5 {
 		return unavailable
 	}
 	if !a.slots.take(p.ID, key) {
@@ -189,7 +192,9 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		}
 		return e
 	}
-	a.Cache.Del(ctx, "failures")
+	if failures > 0 {
+		a.Cache.Del(ctx, "failures")
+	}
 	out.Status = "SUCCESS"
 	out.Items = items
 	if r.Operation != "list" {
