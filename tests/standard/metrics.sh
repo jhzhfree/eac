@@ -43,13 +43,13 @@ if [ "$targets" = ha-targets ]; then
         for other in alertmanager alertmanager-b alertmanager-c; do
             if [ "$other" != "$name" ]; then set -- "$@" "--cluster.peer=$other:9094"; fi
         done
-        node=$(alert -d --network-alias "$name" --tmpfs /alertmanager:mode=1777 "$am" \
+        node=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias "$name" --tmpfs /alertmanager:mode=1777 "$am" \
             --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager \
             --cluster.listen-address=0.0.0.0:9094 "$@")
         alerts="$alerts $node"
     done
 else
-alerts=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias alertmanager --tmpfs /alertmanager:mode=1777 "$am" \
+    alerts=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias alertmanager --tmpfs /alertmanager:mode=1777 "$am" \
     --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager --cluster.listen-address=)
 fi
 # Accelerate evaluation only. Use the shipped routing, grouping and receiver.
@@ -72,10 +72,10 @@ if [ "$targets" = ha-targets ]; then
     docker logs "$probe"
     docker rm "$probe"
     probe=""
-    exit "$status"
+    test "$status" = 0
 fi
 monitor=$(prom -d --network-alias monitor --tmpfs /prometheus:mode=1777 \
-    -v "$PWD/deploy/monitoring/targets:/etc/eac-alerts:ro" "$image" \
+    -v "$PWD/deploy/monitoring/$targets:/etc/eac-alerts:ro" "$image" \
     --config.file=/run/eac/metrics/prometheus.yml --storage.tsdb.path=/prometheus)
 for i in $(seq 1 30); do
     if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
