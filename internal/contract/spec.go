@@ -124,8 +124,19 @@ func (s Spec) Validate() error {
 		vars[n] = true
 	}
 	seen := map[string]bool{}
+	bodyFields := 0
+	whole := false
 	for n, f := range s.Inputs {
-		if !safe(n) || !fieldType(f.Type, f.Schema) || f.Schema != nil && (f.In != "body" || f.Default != "" || f.Constant != "") || !dotted(f.Target) || f.In != "body" && strings.Contains(f.Target, ".") {
+		if f.In == "body" {
+			bodyFields++
+			if f.Target == "$" {
+				if f.Type != "choice" || f.Schema == nil || !f.Schema.objectChoices() {
+					return bad
+				}
+				whole = true
+			}
+		}
+		if !safe(n) || !fieldType(f.Type, f.Schema) || f.Schema != nil && (f.In != "body" || f.Default != "" || f.Constant != "") || f.Target != "$" && !dotted(f.Target) || f.Target == "$" && f.In != "body" || f.In != "body" && strings.Contains(f.Target, ".") {
 			return bad
 		}
 		k := f.In + "." + strings.ToLower(f.Target)
@@ -163,11 +174,11 @@ func (s Spec) Validate() error {
 			}
 		}
 	}
-	if len(vars) != 0 {
+	if whole && bodyFields != 1 || len(vars) != 0 {
 		return bad
 	}
 	for n, c := range s.Outputs {
-		if !safe(n) || !fieldType(c.Type, c.Schema) || !dotted(c.Path) {
+		if !safe(n) || !fieldType(c.Type, c.Schema) || !dotted(c.Path) && !(c.Path == "$" && c.Type == "choice" && c.Schema != nil && c.Schema.objectChoices()) {
 			return bad
 		}
 	}
@@ -211,6 +222,10 @@ func (s Spec) Bind(args object) (Request, error) {
 		case "header":
 			r.Headers[f.Target] = text
 		case "body":
+			if f.Target == "$" {
+				r.Body = v.(object)
+				continue
+			}
 			cur := r.Body
 			parts := strings.Split(f.Target, ".")
 			for _, p := range parts[:len(parts)-1] {
@@ -289,6 +304,9 @@ func (s Spec) Project(raw any, who, project, id string, scope ScopeFields) ([]ob
 		x := object{}
 		for k, c := range s.Outputs {
 			v := at(row, c.Path)
+			if c.Path == "$" {
+				v = row
+			}
 			clean, ok := filter(c.Type, c.Schema, v, false)
 			if !ok {
 				return nil, 0, bad

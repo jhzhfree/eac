@@ -46,6 +46,7 @@ func inspect(v any, depth int) bool {
 }
 
 type importRequest struct {
+	References                   map[string]string
 	Dynamic                      bool
 	Document                     json.RawMessage
 	System, Service, OperationID string
@@ -54,11 +55,14 @@ type importRequest struct {
 
 func parseDocument(in importRequest) (Manifest, error) {
 	if in.Dynamic {
-		spec, e := contract.Import(in.Document, in.OperationID)
+		spec, e := contract.ImportBundle(in.Document, in.OperationID, in.References)
 		if e != nil || !valid(in.Service, in.System, in.OperationID) {
 			return Manifest{}, invalid
 		}
 		return Manifest{System: in.System, Service: in.Service, Tool: in.OperationID, Operation: restOperation(spec), Tag: "openapi", Description: "REST " + in.OperationID, Contract: spec}, nil
+	}
+	if len(in.References) != 0 {
+		return Manifest{}, invalid
 	}
 	var raw map[string]any
 	var doc struct {
@@ -113,6 +117,13 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 		}
 		in.Document = json.RawMessage(source)
 	}
+	if r.URL.Path == "/admin/v1/imports/operations" {
+		ids, e := contract.Operations(in.Document)
+		if e != nil {
+			return nil, invalid
+		}
+		return M{"operations": ids}, nil
+	}
 	if a.rest[in.System] != nil {
 		in.Dynamic = true
 	}
@@ -123,7 +134,7 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if profile := a.rest[m.System]; profile != nil && m.Contract != nil {
 		m.Operation = profile.operation(m.Contract)
 	}
-	return a.change(r.Context(), u, Command{Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest(in.Document)})
+	return a.change(r.Context(), u, Command{Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest([]any{string(in.Document), in.References})})
 }
 
 // Connector executes an already mapped, approved request in a trusted transport.

@@ -1,0 +1,34 @@
+openapi: 3.1.0
+info:
+  title: Asset maintenance
+  version: "1.0"
+paths:
+  /assets/{code}:
+    patch:
+      operationId: maintain
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: 'models.yaml#/components/schemas/Change'
+                - type: object
+                  required: [reason]
+                  properties:
+                    reason:
+                      anyOf:
+                        - type: string
+                        - type: integer
+      responses:
+        '200':
+          description: Confirmed change
+          content:
+            application/json:
+              schema:
+                $ref: 'models.yaml#/components/schemas/Receipt'

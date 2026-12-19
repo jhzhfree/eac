@@ -10,8 +10,9 @@ var localRef = regexp.MustCompile("^#/components/schemas/[A-Za-z][A-Za-z0-9_-]{0
 
 // Count expanded nodes, including repeated references, before allocating children.
 type resolver struct {
-	models map[string]Shape
-	left   int
+	files map[string]map[string]Shape
+	base  string
+	left  int
 }
 
 func (r *resolver) expand(v Shape, depth int) (Shape, error) {
@@ -20,16 +21,25 @@ func (r *resolver) expand(v Shape, depth int) (Shape, error) {
 		return Shape{}, bad
 	}
 	if v.Ref != "" {
-		if !localRef.MatchString(v.Ref) || v.Type != "" || v.Properties != nil || v.Items != nil || v.Required != nil || v.Description != "" {
+		if v.combined() || !reference(v.Ref) || v.Type != "" || v.Properties != nil || v.Items != nil || v.Required != nil || v.Description != "" {
 			return Shape{}, bad
 		}
-		model, ok := r.models[strings.TrimPrefix(v.Ref, "#/components/schemas/")]
+		base, fragment, _ := strings.Cut(v.Ref, "#")
+		if base != "" {
+			prev := r.base
+			r.base = base
+			defer func() { r.base = prev }()
+		}
+		model, ok := r.files[r.base][strings.TrimPrefix(fragment, "/components/schemas/")]
 		if !ok {
 			return Shape{}, bad
 		}
 		return r.expand(model, depth+1)
 	}
 	v.Description = ""
+	if v.combined() {
+		return r.combine(v, depth)
+	}
 	if v.Properties != nil {
 		props := make(map[string]Shape)
 		for k, p := range v.Properties {
@@ -65,6 +75,21 @@ func fieldType(t string, node *Shape) bool {
 func (v Shape) valid(depth int, output bool) bool {
 	if depth > 8 || v.Ref != "" || v.Description != "" {
 		return false
+	}
+	if v.combined() || v.Type == "choice" {
+		if v.Type != "choice" || v.AllOf != nil || v.Properties != nil || v.Items != nil || v.Required != nil || (v.OneOf == nil) == (v.AnyOf == nil) {
+			return false
+		}
+		branches, _ := v.branches()
+		if len(branches) < 2 || len(branches) > 8 {
+			return false
+		}
+		for _, b := range branches {
+			if !b.valid(depth+1, output) {
+				return false
+			}
+		}
+		return true
 	}
 	switch v.Type {
 	case "array":
@@ -114,7 +139,7 @@ func recordRoot(v Shape) (string, Shape) {
 		path = append(path, key)
 		current = current.Properties[key]
 	}
-	if current.Type == "array" && current.Items.Type == "object" {
+	if current.Type == "choice" || current.Type == "array" && (current.Items.Type == "object" || current.Items.Type == "choice") {
 		return strings.Join(path, "."), current
 	}
 	return "", v
@@ -122,6 +147,14 @@ func recordRoot(v Shape) (string, Shape) {
 func describe(t string, node *Shape) object {
 	if node == nil || scalar(t) {
 		return property(t)
+	}
+	if t == "choice" {
+		choices, kind := node.branches()
+		list := []object{}
+		for _, option := range choices {
+			list = append(list, describe(option.Type, &option))
+		}
+		return object{kind: list}
 	}
 	if t == "array" {
 		return object{"type": "array", "maxItems": 100, "items": describe(node.Items.Type, node.Items)}
@@ -138,6 +171,9 @@ func describe(t string, node *Shape) object {
 func filter(t string, node *Shape, v any, strict bool) (any, bool) {
 	if node == nil || scalar(t) {
 		return v, value(t, v)
+	}
+	if t == "choice" {
+		return node.match(v, strict)
 	}
 	if t == "array" {
 		list, ok := v.([]any)

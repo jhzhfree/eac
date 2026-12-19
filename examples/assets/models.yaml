@@ -1,0 +1,32 @@
+components:
+  schemas:
+    Base:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+    Parts:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          items:
+            type: object
+            required: [label, quantity]
+            properties:
+              label: {type: string}
+              quantity: {type: integer}
+    Change:
+      allOf:
+        - $ref: '#/components/schemas/Base'
+        - $ref: '#/components/schemas/Parts'
+    Receipt:
+      type: object
+      required: [label, subject, project, requestId, receiptId]
+      properties:
+        label: {type: string}
+        subject: {type: string}
+        project: {type: string}
+        requestId: {type: string}
+        receiptId: {type: integer}

@@ -61,7 +61,7 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"POST /admin/v1/federations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/workers", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"POST /admin/v1/federations", "POST /admin/v1/imports/operations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/workers", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
 	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
@@ -87,8 +87,8 @@ func (a *App) Handler(static string) http.Handler {
 			return
 		}
 		limit := int64(32768)
-		if r.URL.Path == "/admin/v1/imports" {
-			limit = 65536
+		if r.URL.Path == "/admin/v1/imports" || r.URL.Path == "/admin/v1/imports/operations" {
+			limit = 192 << 10
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -180,13 +180,17 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(w, 200, obs)
-	case "/admin/v1/imports":
+	case "/admin/v1/imports", "/admin/v1/imports/operations":
 		result, e := a.importAPI(r, u)
 		if e != nil {
 			reject(e)
 			return
 		}
-		write(w, 201, result)
+		if r.URL.Path == "/admin/v1/imports/operations" {
+			write(w, 200, result)
+		} else {
+			write(w, 201, result)
+		}
 	case "/admin/v1/sandbox":
 		raw, e := io.ReadAll(r.Body)
 		if e != nil {

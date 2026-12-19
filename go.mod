@@ -8,6 +8,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/redis/go-redis/v9 v9.18.0
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/oauth2 v0.28.0
 )
 

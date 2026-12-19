@@ -10,6 +10,9 @@ import (
 
 // Shape describes a bounded JSON subtree. References are resolved at import only.
 type Shape struct {
+	AllOf       []Shape          `json:"allOf,omitempty"`
+	OneOf       []Shape          `json:"oneOf,omitempty"`
+	AnyOf       []Shape          `json:"anyOf,omitempty"`
 	Type        string           `json:"type"`
 	Description string           `json:"description,omitempty"`
 	Properties  map[string]Shape `json:"properties,omitempty"`
@@ -38,7 +41,7 @@ type operation struct {
 var version = regexp.MustCompile("^3[.][01][.][0-9]+$")
 
 // Unique checks object keys before decoding into Go maps. Import mode also
-// rejects external references, examples and authority-bearing metadata even in unused paths.
+// rejects URL and filesystem references, examples and authority-bearing metadata even in unused paths.
 func Unique(data []byte, importing bool) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	var walk func(int) bool
@@ -68,7 +71,7 @@ func Unique(data []byte, importing bool) bool {
 						if k == "$ref" {
 							ref, err := d.Token()
 							path, ok := ref.(string)
-							if err != nil || !ok || !localRef.MatchString(path) {
+							if err != nil || !ok || !reference(path) {
 								return false
 							}
 							continue
@@ -77,7 +80,7 @@ func Unique(data []byte, importing bool) bool {
 							return false
 						}
 						switch n {
-						case "default", "example", "examples", "servers", "security", "securityschemes", "callbacks", "links", "webhooks", "oneof", "anyof", "allof":
+						case "default", "example", "examples", "servers", "security", "securityschemes", "callbacks", "links", "webhooks":
 							return false
 						}
 					}
@@ -97,12 +100,19 @@ func Unique(data []byte, importing bool) bool {
 	return walk(0) && d.Decode(new(any)) == io.EOF
 }
 func flat(v Shape) bool {
-	return v.Ref == "" && scalar(v.Type) && v.Items == nil && v.Properties == nil && v.Required == nil
+	return !v.combined() && v.Ref == "" && scalar(v.Type) && v.Items == nil && v.Properties == nil && v.Required == nil
 }
 
 // Import selects exactly one operation. Neither URLs nor credentials
 // are ever copied from the document.
-func Import(data []byte, id string) (*Spec, error) {
+func Import(data []byte, id string) (*Spec, error) { return ImportBundle(data, id, nil) }
+
+// ImportBundle validates an operation against a finite set of uploaded model files.
+func ImportBundle(data []byte, id string, files map[string]string) (*Spec, error) {
+	data, e := document(data)
+	if e != nil {
+		return nil, bad
+	}
 	var doc struct {
 		OpenAPI    string
 		Info       json.RawMessage
@@ -111,10 +121,13 @@ func Import(data []byte, id string) (*Spec, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if id == "" || len(data) > 30000 || !Unique(data, true) || d.Decode(&doc) != nil || !version.MatchString(doc.OpenAPI) {
+	if id == "" || d.Decode(&doc) != nil || !version.MatchString(doc.OpenAPI) {
 		return nil, bad
 	}
-	res := resolver{models: doc.Components.Schemas, left: 128}
+	res := resolver{files: map[string]map[string]Shape{"": doc.Components.Schemas}, left: 128}
+	if res.load(files) != nil {
+		return nil, bad
+	}
 	ids := map[string]bool{}
 	var chosen *Spec
 	for path, methods := range doc.Paths {
@@ -143,8 +156,14 @@ func Import(data []byte, id string) (*Spec, error) {
 			}
 			if body := op.RequestBody; body != nil {
 				v, err := res.expand(body.Content["application/json"].Schema, 0)
-				if err != nil || len(body.Content) != 1 || v.Type != "object" || !v.valid(0, false) || !body.Required && len(v.Required) > 0 {
+				if err != nil || len(body.Content) != 1 || v.Type != "object" && v.Type != "choice" || !v.valid(0, false) || !body.Required && len(v.Required) > 0 {
 					return nil, bad
+				}
+				if v.Type == "choice" {
+					if s.Inputs["payload"].Type != "" || !v.objectChoices() {
+						return nil, bad
+					}
+					s.Inputs["payload"] = Field{In: "body", Target: "$", Type: "choice", Schema: &v, Required: body.Required}
 				}
 				required := map[string]bool{}
 				for _, k := range v.Required {
@@ -175,6 +194,13 @@ func Import(data []byte, id string) (*Spec, error) {
 				if v.Type == "array" && v.Items != nil && v.Properties == nil && v.Required == nil {
 					s.Many = true
 					v = *v.Items
+				}
+				if v.Type == "choice" {
+					if !v.stripOwnership() {
+						return nil, bad
+					}
+					s.Outputs["result"] = Column{Type: "choice", Path: "$", Schema: &v}
+					continue
 				}
 				if v.Type != "object" {
 					return nil, bad
