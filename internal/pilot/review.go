@@ -20,15 +20,17 @@ func (a *App) review(s State, r Release) M {
 	}
 	previous := s.Releases[s.Active[r.key()]]
 	if r.MCP != nil {
+		var receiptTool string
 		var pagination *Pagination
 		var model any
 		var output any
 		if f := a.sources[r.Source]; f != nil && f.Projection != nil && f.System == r.System {
+			receiptTool = f.ReceiptTool
 			pagination = f.Pagination
 			model = f.Projection
 			output = f.Projection.OutputSchema()
 		}
-		return M{"pagination": pagination, "risk": risk, "method": method, "path": r.Source, "input": r.MCP.FederationSchema(r.Operation == "submit"), "output": output, "mapping": model, "zone": s.Systems[r.System].Zone, "connectorRevision": r.Pin, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+		return M{"receiptTool": receiptTool, "pagination": pagination, "risk": risk, "method": method, "path": r.Source, "input": r.MCP.FederationSchema(r.Operation == "submit"), "output": output, "mapping": model, "zone": s.Systems[r.System].Zone, "connectorRevision": r.Pin, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
 	}
 	if r.Contract != nil {
 		var fingerprint string

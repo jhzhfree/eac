@@ -181,7 +181,10 @@ func main() {
 		go func() { defer close(maintained); a.RunMaintenance(ctxWorker) }()
 		delivered := make(chan struct{})
 		go func() { defer close(delivered); a.RunDeliveries(ctxWorker) }()
+		receipts := make(chan struct{})
+		go func() { defer close(receipts); a.RunMCPReceipts(ctxWorker) }()
 		a.RunJobs(ctxWorker)
+		<-receipts
 		<-delivered
 		<-maintained
 		<-finished

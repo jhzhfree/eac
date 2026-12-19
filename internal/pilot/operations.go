@@ -87,6 +87,12 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 	if a.event(ctx, u.ID, "reconcile", c.ID, M{"reason": c.Reason, "account": g.Account}) != nil {
 		return nil, unavailable
 	}
+	if r.MCP != nil {
+		if a.sources[r.Source].ReceiptTool == "" {
+			return M{"status": "UNKNOWN"}, nil
+		}
+		return a.recoverMCP(ctx, c.ID, u.ID)
+	}
 	who := id
 	if g.Delegate != "" {
 		who = g.Delegate

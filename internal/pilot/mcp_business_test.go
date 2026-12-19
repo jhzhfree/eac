@@ -31,7 +31,7 @@ func businessMCP(t *testing.T, remote, approval bool) {
 	}
 	paged := remote && !approval
 	secret := iam.ID()
-	var calls, requests atomic.Int32
+	var calls, requests, queries atomic.Int32
 	var drift atomic.Bool
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -59,7 +59,26 @@ func businessMCP(t *testing.T, remote, approval bool) {
 				schema["properties"].(M)["cursor"] = M{"type": "string"}
 			}
 			result["tools"] = []M{{"name": "lookup", "description": "Find stock", "inputSchema": schema, "annotations": M{"readOnlyHint": !approval != drift.Load(), "idempotentHint": approval}}}
+			if approval {
+				result["tools"] = append(result["tools"].([]M), M{"name": "receipt", "annotations": M{"readOnlyHint": true}, "inputSchema": M{"type": "object", "properties": M{"requestId": M{"type": "string"}}, "required": []string{"requestId"}}})
+			}
 		case "tools/call":
+			if msg.Params.Name == "receipt" {
+				id, _ := msg.Params.Arguments["requestId"].(string)
+				if !approval || !valid(id) || len(msg.Params.Arguments) != 1 || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-EAC-Subject") != "agent" {
+					t.Error("receipt query scope")
+				}
+				item := M{"status": "SUCCESS", "subject": "agent", "requestId": id, "project": "ops", "receiptId": 72}
+				switch queries.Add(1) {
+				case 1:
+					item["status"] = "PENDING"
+					delete(item, "receiptId")
+				case 2:
+					item["requestId"] = "wrong"
+				}
+				result["structuredContent"] = item
+				break
+			}
 			size := 1
 			if paged && msg.Params.Arguments["cursor"] == "next" {
 				size = 2
@@ -85,7 +104,7 @@ func businessMCP(t *testing.T, remote, approval bool) {
 				if !valid(id) || id != r.Header.Get("X-EAC-Request-ID") {
 					t.Error("correlation")
 				}
-				if msg.Params.Arguments["code"] == "lost" {
+				if msg.Params.Arguments["code"] == "lost" || msg.Params.Arguments["code"] == "auto" {
 					w.WriteHeader(503)
 					return
 				}
@@ -123,7 +142,7 @@ func businessMCP(t *testing.T, remote, approval bool) {
 	}
 	if approval {
 		config = strings.Replace(config, `"many": true`, `"many": false`, 1)
-		config = strings.Replace(config, `"stock":{`, `"stock":{"approval":true,`, 1)
+		config = strings.Replace(config, `"stock":{`, `"stock":{"approval":true,"receiptTool":"receipt",`, 1)
 		if a.RegisterSources(config) == nil {
 			t.Fatal("disabled writes")
 		}
@@ -305,7 +324,7 @@ func testMCPDecisions(t *testing.T, a *App, d Device, grant string, calls *atomi
 	for _, tc := range []struct {
 		code, status string
 		count        int32
-	}{{"reject", "REJECTED", 0}, {"ok", "SUCCESS", 1}, {"lost", "UNKNOWN", 2}, {"revoke", "DENIED", 2}} {
+	}{{"reject", "REJECTED", 0}, {"ok", "SUCCESS", 1}, {"lost", "UNKNOWN", 2}, {"auto", "UNKNOWN", 3}, {"revoke", "DENIED", 3}} {
 		in := Input{Key: tc.code, args: M{"code": tc.code}}
 		before := calls.Load()
 		out, err := a.call(ctx, p, tool, in)
@@ -353,6 +372,66 @@ func testMCPDecisions(t *testing.T, a *App, d Device, grant string, calls *atomi
 			if err != nil || result.Status != status || status == "SUCCESS" && (result.ReceiptID != 71 || result.Ref == "") {
 				t.Fatal("receipt", result, err)
 			}
+			if status == "UNKNOWN" {
+				if tc.code == "lost" {
+					testReceiptRecovery(t, a, p, out.ID, cmd.Digest)
+				} else {
+					got, err := a.recoverMCP(ctx, "", "gateway")
+					if err != nil || got["status"] != "SUCCESS" || got["receipt"] != int64(72) {
+						t.Fatal("automatic receipt", got, err)
+					}
+				}
+				if calls.Load() != tc.count {
+					t.Fatal("replayed write")
+				}
+			}
 		}
+	}
+}
+
+func testReceiptRecovery(t *testing.T, a *App, p Identity, id, hash string) {
+	t.Helper()
+	ctx := t.Context()
+	result, err := a.recoverMCP(ctx, "", "gateway")
+	if err != nil || result["status"] != "UNKNOWN" || result["retry"] != true {
+		t.Fatal("pending", result, err)
+	}
+	if _, e := a.recoverMCP(ctx, "", "gateway"); e != conflict {
+		t.Fatal("backoff", e)
+	}
+	// Simulate a replica dying after acquiring a lease.
+	var old receiptClaim
+	old.id = id
+	old.attempt = 1
+	if err := a.DB.QueryRow(ctx, "UPDATE calls SET receipt_next=now(),receipt_lease=now()+interval '25 seconds',fence=fence+1 WHERE id=$1 RETURNING fence", id).Scan(&old.fence); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.recoverMCP(ctx, "", "gateway"); err != conflict {
+		t.Fatal("duplicate claim", err)
+	}
+	if _, err := a.DB.Exec(ctx, "UPDATE calls SET receipt_lease=now()-interval '1 second' WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	result, err = a.recoverMCP(ctx, "", "gateway")
+	if err != nil || result["status"] != "UNKNOWN" || result["retry"] != false {
+		t.Fatal("wrong receipt", result, err)
+	}
+	if _, e := a.finishReceipt(ctx, old, "stale", receiptOutcome{Status: "FAILED"}, "stale", false); e != conflict {
+		t.Fatal("stale completion", e)
+	}
+	if _, e := a.recoverMCP(ctx, "", "gateway"); e != conflict {
+		t.Fatal("anomaly should stop automatic polling", e)
+	}
+	result, err = a.reconcile(ctx, Actor{"ops", "operator"}, decision{id, hash, "reconcile", "verified upstream"})
+	if err != nil || result["status"] != "SUCCESS" {
+		t.Fatal("manual recheck", result, err)
+	}
+	final, err := a.status(ctx, p, id)
+	if err != nil || final.ReceiptID != 72 || final.Status != "SUCCESS" {
+		t.Fatal("recovered", final, err)
+	}
+	var count int
+	if err := a.DB.QueryRow(ctx, "SELECT count(*) FROM events WHERE target=$1 AND action='mcp.receipt.result'", id).Scan(&count); err != nil || count != 3 {
+		t.Fatal("audit", count, err)
 	}
 }

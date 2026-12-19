@@ -12,6 +12,7 @@ import (
 
 // Source allows one stateless MCP tool per deployment-owned alias.
 type Source struct {
+	ReceiptTool                                                          string      `json:"receiptTool,omitempty"`
 	Pagination                                                           *Pagination `json:"pagination,omitempty"`
 	Session                                                              bool        `json:"session,omitempty"`
 	active                                                               *mcpSession
@@ -42,6 +43,9 @@ func (a *App) RegisterSources(raw string) error {
 			return invalid
 		}
 		if f.Pagination != nil && !f.Pagination.valid(f) {
+			return invalid
+		}
+		if f.ReceiptTool != "" && (!f.Approval || !valid(f.ReceiptTool) || f.ReceiptTool == f.Tool) {
 			return invalid
 		}
 		f.alias = alias
@@ -158,7 +162,15 @@ func (f *Source) discover(ctx context.Context) (M, error) {
 	if tool == nil {
 		return nil, denied
 	}
-	return M{"pin": digest([]any{f.binding(), tool}), "description": tool["description"], "inputSchema": tool["inputSchema"]}, nil
+	pin := digest([]any{f.binding(), tool})
+	if f.ReceiptTool != "" {
+		rp, err := f.receiptPin(tools)
+		if err != nil {
+			return nil, err
+		}
+		pin = digest([]string{pin, rp})
+	}
+	return M{"pin": pin, "description": tool["description"], "inputSchema": tool["inputSchema"]}, nil
 }
 func (f *Source) inspect(ctx context.Context) (M, error) {
 	var tool M
@@ -184,6 +196,7 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 			obs["pagination"] = f.Pagination
 		}
 		obs["mcp"] = shape
+		obs["receiptTool"] = f.ReceiptTool
 		obs["operation"] = f.operation()
 		obs["inputSchema"] = shape.FederationSchema(f.Approval)
 		obs["outputSchema"] = f.Projection.OutputSchema()

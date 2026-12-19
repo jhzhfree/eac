@@ -27,6 +27,9 @@ const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS 
  BEGIN NEW.generation:=gen_random_uuid(); RETURN NEW; END $$;
  CREATE OR REPLACE TRIGGER eac_generation BEFORE UPDATE ON control FOR EACH ROW EXECUTE FUNCTION eac_control_changed();
  ALTER TABLE calls
+ ADD COLUMN IF NOT EXISTS receipt_next timestamptz,
+ ADD COLUMN IF NOT EXISTS receipt_lease timestamptz,
+ ADD COLUMN IF NOT EXISTS receipt_attempts integer NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS sealed bytea,
  ADD COLUMN IF NOT EXISTS expires timestamptz,
  ADD COLUMN IF NOT EXISTS due timestamptz,
@@ -34,6 +37,7 @@ const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS 
  ADD COLUMN IF NOT EXISTS reviewer text,
  ADD COLUMN IF NOT EXISTS result_data bytea,
  ADD COLUMN IF NOT EXISTS result_until timestamptz;
+ CREATE INDEX IF NOT EXISTS eac_mcp_receipt_due ON calls(receipt_next) WHERE status='UNKNOWN' AND receipt_next IS NOT NULL;
  CREATE INDEX IF NOT EXISTS eac_open_revision ON calls(revision) WHERE status IN ('PENDING_APPROVAL','LEASED','QUEUED','DISPATCHING','UNKNOWN','RUNNING');
  CREATE INDEX IF NOT EXISTS eac_pending ON calls(status,due) WHERE status IN ('QUEUED','LEASED','PENDING_APPROVAL','DISPATCHING');
  CREATE INDEX IF NOT EXISTS eac_events_at ON events(at);`
@@ -108,9 +112,10 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	}
 	defer tx.Rollback(ctx)
 	var saved string
-	e = tx.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status,sealed,expires,due)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,least(now()+interval '10 minutes',to_timestamp($10)),now())
- ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until)).Scan(&out.ID, &out.Status, &saved, &out.Receipt)
+	auto := r.MCP != nil && r.Operation == "submit" && a.sources[r.Source] != nil && a.sources[r.Source].ReceiptTool != ""
+	e = tx.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status,sealed,expires,due,receipt_next)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,least(now()+interval '10 minutes',to_timestamp($10)),now(),case when $11 then now() end)
+ ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until), auto).Scan(&out.ID, &out.Status, &saved, &out.Receipt)
 	if e != nil {
 		return Result{}, unavailable
 	}
@@ -189,7 +194,7 @@ func (a *App) decide(ctx context.Context, u Actor, c decision) error {
 	return nil
 }
 func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
-	rows, e := a.DB.Query(ctx, `SELECT id,status,digest,sealed,expires,coalesce(receipt,0),started FROM calls WHERE sealed IS NOT NULL ORDER BY (status='PENDING_APPROVAL') DESC, started DESC LIMIT 200`)
+	rows, e := a.DB.Query(ctx, `SELECT id,status,digest,sealed,expires,coalesce(receipt,0),started,receipt_attempts,receipt_next,receipt_lease FROM calls WHERE sealed IS NOT NULL ORDER BY (status='PENDING_APPROVAL') DESC, started DESC LIMIT 200`)
 	if e != nil {
 		return nil, unavailable
 	}
@@ -200,14 +205,21 @@ func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
 		var blob []byte
 		var expiry, started time.Time
 		var receipt int64
+		var attempts int
+		var next, lease *time.Time
 		var j envelope
-		if rows.Scan(&id, &status, &hash, &blob, &expiry, &receipt, &started) != nil || a.open(id, blob, &j) != nil {
+		if rows.Scan(&id, &status, &hash, &blob, &expiry, &receipt, &started, &attempts, &next, &lease) != nil || a.open(id, blob, &j) != nil {
 			return nil, unavailable
 		}
 		if a.scope(u) != "" && a.scope(u) != j.System || u.Role == "user" && j.Principal.Delegate != u.ID {
 			continue
 		}
 		m := M{"id": id, "status": status, "digest": hash, "expires": expiry, "started": started, "instance": j.Principal.ID, "delegate": j.Principal.Delegate, "owner": j.Owner, "applicant": j.Applicant, "tool": j.Tool, "revision": j.Release, "account": j.Account, "project": j.Project, "receipt": receipt, "risk": "R2"}
+		if status == "UNKNOWN" && (next != nil || attempts > 0) {
+			m["receiptAttempts"] = attempts
+			m["receiptNext"] = next
+			m["receiptLease"] = lease
+		}
 		if j.Input.Key == "" {
 			m["risk"] = "R0"
 		}

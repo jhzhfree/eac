@@ -123,7 +123,11 @@ func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) 
 		return zone.Result{MCP: raw}, nil
 	}
 	x, m := j.System, j.Manifest
-	if x.Zone != t.Zone || x.Environment != t.Environment || x.Code != f.System || m.System != x.Code || m.Source != j.Alias || m.Contract != nil || m.MCP == nil || m.Operation != f.operation() || f.Approval != (j.ApprovalFence > 0) || f.Approval && !a.Backend.Writes || !valid(t.ID, t.Who) || digest([]any{m, x, j.Route, t.Binding}) != t.Revision || !m.MCP.MCPArguments(j.Arguments) {
+	query := t.Operation == "mcp.receipt"
+	if query && (!f.Approval || f.ReceiptTool == "" || j.Arguments != nil || j.ApprovalFence != 0) {
+		return zone.Result{}, denied
+	}
+	if x.Zone != t.Zone || x.Environment != t.Environment || x.Code != f.System || m.System != x.Code || m.Source != j.Alias || m.Contract != nil || m.MCP == nil || m.Operation != f.operation() || !query && f.Approval != (j.ApprovalFence > 0) || f.Approval && !a.Backend.Writes || !valid(t.ID, t.Who) || digest([]any{m, x, j.Route, t.Binding}) != t.Revision || !query && !m.MCP.MCPArguments(j.Arguments) {
 		return zone.Result{}, denied
 	}
 	obs, err := f.inspect(ctx)
@@ -132,6 +136,9 @@ func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) 
 	}
 	if err != nil {
 		return zone.Result{}, err
+	}
+	if query {
+		return f.workerReceipt(ctx, t)
 	}
 	rows, receipt, err := f.callRecords(ctx, t.Who, t.ID, j.Arguments, nil)
 	if err == denied {

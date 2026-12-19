@@ -1,0 +1,67 @@
+{
+  "stock": {
+    "origin": "https://inventory.example",
+    "network": "10.42.0.0/16",
+    "path": "/mcp",
+    "service": "inventory",
+    "tool": "lookup",
+    "system": "assets",
+    "account": "warehouse",
+    "project": "ops",
+    "authorizationVersion": "v1",
+    "projection": {
+      "root": "assets",
+      "many": true,
+      "subject": "owner",
+      "project": "site",
+      "outputs": {
+        "label": {
+          "type": "string",
+          "path": "name"
+        },
+        "units": {
+          "type": "integer",
+          "path": "available"
+        }
+      }
+    },
+    "session": true,
+    "zone": "branch",
+    "pagination": {
+      "argument": "cursor",
+      "next": "nextCursor",
+      "maxPages": 4
+    }
+  },
+  "adjust": {
+    "zone": "branch",
+    "approval": true,
+    "origin": "https://inventory.example",
+    "network": "10.42.0.0/16",
+    "path": "/mcp",
+    "service": "inventory",
+    "tool": "adjust",
+    "system": "assets",
+    "account": "stockWriter",
+    "project": "ops",
+    "authorizationVersion": "v1",
+    "projection": {
+      "root": "asset",
+      "many": false,
+      "subject": "owner",
+      "project": "site",
+      "outputs": {
+        "label": {
+          "type": "string",
+          "path": "name"
+        },
+        "units": {
+          "type": "integer",
+          "path": "available"
+        }
+      }
+    },
+    "session": true,
+    "receiptTool": "adjustReceipt"
+  }
+}
