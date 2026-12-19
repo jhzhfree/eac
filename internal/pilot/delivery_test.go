@@ -257,3 +257,64 @@ func TestDeliveryReceipt(t *testing.T) {
 		t.Fatal("unexpected resend")
 	}
 }
+
+func TestConcurrentInbox(t *testing.T) {
+	db := isolatedDB(t)
+	ctx := t.Context()
+	if _, e := db.Exec(ctx, inbox.Schema+"CREATE TABLE effects(id int)"); e != nil {
+		t.Fatal(e)
+	}
+	var id string
+	if e := db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	payload := []byte(`{"id":"` + id + `"}`)
+	apply := func(tx pgx.Tx) error { _, e := tx.Exec(ctx, "INSERT INTO effects VALUES(1)"); return e }
+	if _, e := inbox.Accept(ctx, db, "sender", id, payload, func(tx pgx.Tx) error {
+		if err := apply(tx); err != nil {
+			return err
+		}
+		return unavailable
+	}); e != unavailable {
+		t.Fatal("expected rollback", e)
+	}
+	var wg sync.WaitGroup
+	receipts := make(chan inbox.Ack, 8)
+	for range cap(receipts) {
+		wg.Go(func() {
+			ack, e := inbox.Accept(ctx, db, "sender", id, payload, apply)
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			receipts <- ack
+		})
+	}
+	wg.Wait()
+	close(receipts)
+	unique := map[string]bool{}
+	originals := 0
+	for ack := range receipts {
+		unique[ack.Receipt] = true
+		if !ack.Duplicate {
+			originals++
+		}
+	}
+	var effects int
+	if e := db.QueryRow(ctx, "SELECT count(*) FROM effects").Scan(&effects); e != nil || originals != 1 || len(unique) != 1 || effects != 1 {
+		t.Fatal("idempotency", e, originals, len(unique), effects)
+	}
+}
+
+func TestStrictReceiptValidation(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `{"id":"n","receipt":"a","Receipt":"b"}`,
+		`{"id":"n","receipt":"a","secret":"hidden"}`,
+		`{"id":"n","receipt":"a"}{}`, `{"id":"n","receipt":"not valid"}`,
+		strings.Repeat(" ", 4097) + `{"id":"n","receipt":"a"}`,
+	} {
+		if kind, _ := verifyReceipt(strings.NewReader(body), "n"); kind != "" {
+			t.Fatal("accepted malformed receipt")
+		}
+	}
+}
