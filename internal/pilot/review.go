@@ -137,12 +137,17 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	}
 	rel := s.Releases[c.ID]
 	if rel.Contract != nil {
+		found := false
 		for _, m := range a.rest[rel.System].members {
-			if m.writes() {
+			if m.writes() && !s.Blocked[accountKey(rel.System, m.Account)] {
+				found = true
 				if _, _, e := a.routeREST(ctx, s, rel, m.Account, "", "", nil, "probe", func(c context.Context) bool { return a.available(c) }); e != nil {
 					return e
 				}
 			}
+		}
+		if !found {
+			return denied
 		}
 		return nil
 	}

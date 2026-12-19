@@ -114,10 +114,10 @@ func approvalRun(t *testing.T, target string) {
 	}
 	save()
 	p := Identity{ID: "agent", Until: until, Stamp: digest(d)}
-	for i, key := range []string{"ok", "revoke"} {
+	for i, key := range []string{"ok", "pause", "revoke"} {
 		in := Input{Key: key, args: M{"code": "A", "change": change["change"]}}
 		out, e := a.call(ctx, p, r.key(), in)
-		if e != nil || out.Status != "PENDING_APPROVAL" || count.Load() != int32(i) {
+		if e != nil || out.Status != "PENDING_APPROVAL" || count.Load() != int32(min(i, 1)) {
 			t.Fatal(out.Status, e)
 		}
 		jobs, e := a.jobs(ctx, Actor{"review", "reviewer"})
@@ -132,6 +132,23 @@ func approvalRun(t *testing.T, target string) {
 			t.Fatal(err)
 		}
 		if i == 1 {
+			cmd := Command{Action: "block", ID: accountKey("assets", "east"), Reason: "test"}
+			a.Users = map[string]string{"other": "operator@elsewhere", "operator": "operator@assets"}
+			if _, err := a.apply(&s, Actor{"other", "operator"}, cmd, time.Now()); err != denied {
+				t.Fatal("cross-system block")
+			}
+			if _, err := a.apply(&s, Actor{"operator", "operator"}, cmd, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			save()
+			if len(a.catalog(s, p, "svc", nil)) != 0 {
+				t.Fatal("blocked account discoverable")
+			}
+			if err := a.accountProbe(ctx, "assets", a.rest["assets"].member("east")); err != denied {
+				t.Fatal("blocked probe")
+			}
+		}
+		if i == 2 {
 			delete(s.Grants, "grant")
 			save()
 		}
@@ -157,6 +174,12 @@ func approvalRun(t *testing.T, target string) {
 				t.Fatal(dup, err)
 			}
 		} else {
+			if i == 1 {
+				if _, err := a.apply(&s, Actor{"operator", "operator"}, Command{Action: "unblock", ID: accountKey("assets", "east"), Reason: "test"}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				save()
+			}
 			var status string
 			if db.QueryRow(ctx, "SELECT status FROM calls WHERE id=$1", out.ID).Scan(&status) != nil || status != "DENIED" {
 				t.Fatal(status)

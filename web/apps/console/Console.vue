@@ -69,6 +69,7 @@ interface Snapshot {
     project: string;
     write: boolean;
     disabled?: boolean;
+    blocked?: boolean;
     auth?: string;
     system?: string;
   }>;
@@ -365,6 +366,7 @@ const availableAccounts = computed(() => {
     .filter(
       ([, a]) =>
         !a.disabled &&
+        !a.blocked &&
         (rel?.contract
           ? a.system === rel.System && (rel.Operation === "list" || a.write)
           : !a.system),
@@ -594,12 +596,24 @@ onMounted(() => {
           </details>
           <p v-for="(a, id) in data.accounts">
             {{ a.system }} {{ id }} / {{ a.project }} {{ a.auth }} ·
-            {{ a.disabled ? t("已停用") : a.write ? t("允许写入") : t("只读") }}
+            {{
+              a.disabled || a.blocked
+                ? t("已停用")
+                : a.write
+                  ? t("允许写入")
+                  : t("只读")
+            }}
             <button
-              v-if="role === 'reviewer' && !a.disabled"
+              v-if="role === 'reviewer' && !a.disabled && !a.blocked"
               @click="probe(id)"
             >
               {{ t("只读探测") }}
+            </button>
+            <button
+              v-if="role === 'operator' && a.system && !a.disabled"
+              @click="toggle('account/' + a.system + '/' + id)"
+            >
+              {{ a.blocked ? t("恢复") : t("停用") }}
             </button>
           </p>
         </article>

@@ -18,11 +18,19 @@ type restTask struct {
 	Arguments M
 }
 
+func accountKey(system, account string) string { return "account/" + system + "/" + account }
 func (a *App) accountProbe(ctx context.Context, system string, p *restProfile) error {
+	active := func(c context.Context) bool {
+		s, e := a.state(c)
+		return e == nil && !s.Blocked[accountKey(system, p.Account)]
+	}
+	if !active(ctx) {
+		return denied
+	}
 	if p.backend.Zone == a.Backend.Zone {
 		return p.probe(ctx)
 	}
-	_, _, e := a.remoteREST(ctx, restTask{System: System{Code: system}}, p, "", iam.ID(), a.rest[system].fingerprint(), "probe", func(c context.Context) bool { return a.available(c) })
+	_, _, e := a.remoteREST(ctx, restTask{System: System{Code: system}}, p, "", iam.ID(), a.rest[system].fingerprint(), "probe", active)
 	return e
 }
 func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, id string, args M, mode string, check func(context.Context) bool) ([]M, int64, error) {

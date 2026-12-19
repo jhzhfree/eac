@@ -32,7 +32,7 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 	case "grant", "refuse", "revoke", "withdraw":
 		return s.Releases[s.Grants[c.ID].Release].System == scope
 	case "block", "unblock":
-		return c.ID == "system/"+scope
+		return c.ID == "system/"+scope || strings.HasPrefix(c.ID, accountKey(scope, ""))
 	}
 	return false
 }
@@ -63,7 +63,7 @@ func (a *App) filter(s *State, u Actor) {
 		}
 	}
 	for k := range s.Blocked {
-		if k != "system/"+scope && !strings.HasPrefix(k, "device/") {
+		if !strings.HasPrefix(k, accountKey(scope, "")) && k != "system/"+scope && !strings.HasPrefix(k, "device/") {
 			if _, ok := s.Active[strings.TrimPrefix(k, "tool/")]; !ok && !strings.HasPrefix(k, "service/") {
 				delete(s.Blocked, k)
 			}

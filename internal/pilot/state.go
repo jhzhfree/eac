@@ -153,6 +153,9 @@ func (s State) permit(id, key, action, delegate string, now int64) (Release, str
 		}
 	}
 	g := s.Grants[found].Grant
+	if r.Contract != nil && s.Blocked[accountKey(r.System, g.Account)] {
+		return Release{}, "", Grant{}, false
+	}
 	return r, found, g, found != "" && s.policyAllows(s.Devices[id], r, g)
 }
 func (a *App) state(ctx context.Context) (s State, e error) {
@@ -345,7 +348,12 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		s.Devices[id] = d
 	case "block", "unblock":
 		prefix, value, ok := strings.Cut(id, "/")
-		if !ok || value == "" || !map[string]bool{"device": true, "system": true, "service": true, "tool": true}[prefix] {
+		if prefix == "account" {
+			sys, name, found := strings.Cut(value, "/")
+			if !found || a.rest[sys].member(name) == nil {
+				return nil, invalid
+			}
+		} else if !ok || value == "" || !map[string]bool{"device": true, "system": true, "service": true, "tool": true}[prefix] {
 			return nil, invalid
 		}
 		s.Blocked[id] = c.Action == "block"
@@ -378,7 +386,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		account, ok := a.Accounts[x.Account]
 		if rel.Contract != nil {
 			p := a.rest[rel.System].member(x.Account)
-			if p == nil || x.Account != p.Account {
+			if p == nil || x.Account != p.Account || s.Blocked[accountKey(rel.System, x.Account)] {
 				return nil, denied
 			}
 			ok = true

@@ -290,7 +290,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for name, m := range p.members {
-				accounts[name] = M{"project": m.Project, "write": m.writes(), "system": sys, "disabled": m.Disabled, "auth": m.Auth}
+				accounts[name] = M{"blocked": s.Blocked[accountKey(sys, name)], "project": m.Project, "write": m.writes(), "system": sys, "disabled": m.Disabled, "auth": m.Auth}
 			}
 			profiles[sys] = M{"approval": p.Approval, "routes": p.Routes, "account": p.Account, "revision": p.fingerprint(), "auth": p.Auth}
 		}

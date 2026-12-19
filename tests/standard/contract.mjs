@@ -90,13 +90,11 @@ try {
         ),
     );
     await click("Standard tools");
-    await page
-        .locator("input[type=file]")
-        .setInputFiles({
-            name: "asset.json",
-            mimeType: "application/json",
-            buffer: doc,
-        });
+    await page.locator("input[type=file]").setInputFiles({
+        name: "asset.json",
+        mimeType: "application/json",
+        buffer: doc,
+    });
     await page
         .locator("select")
         .filter({ hasText: "lookup" })
@@ -107,6 +105,34 @@ try {
     ]);
     assert.equal(commands[1].OperationID, "enable");
     assert.equal(commands[1].Document, doc.toString());
+    state.rest = JSON.parse(read("examples/assets/branch.json"));
+    state.accounts = {
+        east: { system: "assets", project: "branch", write: true },
+    };
+    await page.reload();
+    await click("Releases");
+    await form.locator("select").first().selectOption("assets");
+    await form.locator(".mapping select").selectOption("PATCH /assets/{code}");
+    for (const [name, value] of [
+        ["Service", "inventory"],
+        ["Tool", "update"],
+        ["Tool description", "Update asset"],
+    ])
+        await form.getByPlaceholder(name, { exact: true }).fill(value);
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/state*"),
+        click("Submit for review"),
+    ]);
+    assert.equal(commands.at(-1).Manifest.Operation, "submit");
+    state.actor = { ID: "operator", Role: "operator" };
+    await page.reload();
+    page.on("dialog", (d) => d.accept());
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Disable"),
+    ]);
+    assert.equal(commands.at(-1).Action, "block");
+    assert.equal(commands.at(-1).ID, "account/assets/east");
     assert.deepEqual(errors, []);
     console.log("PASS: mobile authoring and operation selection");
 } finally {
