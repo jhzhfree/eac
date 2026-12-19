@@ -34,10 +34,35 @@ try {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const commands = [];
+    let unread = true;
     await page.route("**/*", (route) => {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/notifications")) {
+                if (req.method() === "POST") {
+                    assert.equal(req.postDataJSON().id, "notice");
+                    unread = false;
+                }
+                return route.fulfill({
+                    json: {
+                        unread: unread ? 1 : 0,
+                        items: [
+                            {
+                                id: "notice",
+                                kind: "activate",
+                                system: "assets",
+                                tool: "inventory/lookup",
+                                risk: "breaking",
+                                previous: "old",
+                                revision: "new",
+                                at: new Date().toISOString(),
+                                unread,
+                            },
+                        ],
+                    },
+                });
+            }
             if (path.endsWith("/imports/operations"))
                 return route.fulfill({
                     json: {
@@ -261,6 +286,37 @@ try {
         click("Probe and approve"),
     ]);
     assert.equal(commands.at(-1).Action, "accountApprove");
+    state.state.Releases.new = {
+        ...state.state.Releases.old,
+        ID: "new",
+        Status: "approved",
+        Author: "publisher",
+    };
+    state.state.Grants = {
+        previous: { Release: "old", Status: "superseded" },
+        followup: {
+            Instance: "agent",
+            Account: "east",
+            Release: "new",
+            Action: "both",
+            Author: "applicant",
+            Status: "pending",
+            reviewOf: "previous",
+            Expires: Math.floor(Date.now() / 1000) + 600,
+        },
+    };
+    await page.reload();
+    await page.getByText("Contract notifications · Unread 1").click();
+    await click("Mark as read");
+    await page.getByText("Contract notifications · Unread 0").waitFor();
+    await click("View subscriptions");
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Approve subscription for new revision"),
+    ]);
+    assert.equal(commands.at(-1).Action, "reapprove");
+    assert.equal(commands.at(-1).ID, "followup");
+    assert.equal(commands.at(-1).Grant.Release, "new");
     assert.deepEqual(errors, []);
     console.log("PASS: mobile authoring and operation selection");
 } finally {

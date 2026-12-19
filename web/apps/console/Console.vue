@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t, toggleLanguage, english } from "./i18n";
 import ContractImpact from "./ContractImpact.vue";
+import Notices from "./Notices.vue";
 import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
@@ -56,6 +57,7 @@ interface Release {
   Author: string;
 }
 interface Grant {
+  reviewOf?: string;
   Instance: string;
   Account: string;
   Delegate: string;
@@ -370,6 +372,7 @@ const titles: Index<string> = {
   auditor: "审计员",
 };
 const labels: Index<string> = {
+  superseded: "已被替代",
   quarantined: "已隔离",
   pending: "待审核",
   approved: "已批准",
@@ -478,6 +481,7 @@ function command(Action: string, ID = "", fields: object = {}) {
       "revokeKey",
       "activate",
       "grant",
+      "reapprove",
     ].includes(Action) &&
     !confirm(t("确认执行") + " " + Action + " · " + ID + "？")
   )
@@ -604,6 +608,16 @@ onMounted(() => {
         ><button @click="run(load)">{{ t("刷新") }}</button
         ><button @click="logout">{{ t("退出") }}</button>
       </header>
+      <Notices
+        :key="data.actor.ID"
+        :api="request"
+        @open="
+          (target) => {
+            page = target;
+            run(load);
+          }
+        "
+      />
       <p v-if="error" class="error">{{ error }}</p>
       <p v-if="note">{{ note }}</p>
       <article v-if="secret">
@@ -1140,13 +1154,55 @@ onMounted(() => {
             {{ s.Releases[g.Release]?.Tool }}</b
           >
           <em>{{ t(labels[g.Status] ?? g.Status) }}</em>
+          <strong v-if="s.Releases[g.Release]?.Status === 'quarantined'">
+            · {{ t("已隔离") }}</strong
+          >
+          <details v-if="g.reviewOf">
+            <summary>
+              {{ t("订阅重新审批") }} · {{ t("原订阅") }}
+              <code>{{ g.reviewOf }}</code>
+            </summary>
+            <p>
+              {{ t("原修订") }} <code>{{ s.Grants[g.reviewOf]?.Release }}</code>
+            </p>
+            <pre>{{
+              JSON.stringify(
+                s.Releases[s.Grants[g.reviewOf]?.Release ?? ""]?.contract,
+                null,
+                2,
+              )
+            }}</pre>
+            <p>
+              {{ t("目标修订") }} <code>{{ g.Release }}</code>
+            </p>
+            <pre>{{
+              JSON.stringify(s.Releases[g.Release]?.contract, null, 2)
+            }}</pre>
+          </details>
           <p>
             {{ g.Author }} · {{ g.Account }} ·
             {{ g.Deny ? t("禁止") : t("允许") }} {{ g.Action }} ·
             {{ new Date(g.Expires * 1000).toLocaleString() }}
           </p>
           <template v-if="role === 'reviewer' && g.Status === 'pending'"
-            ><button @click="command('grant', id)">{{ t("批准") }}</button>
+            ><button
+              v-if="g.reviewOf"
+              :disabled="
+                busy ||
+                g.Author === data.actor.ID ||
+                s.Releases[g.Release]?.Author === data.actor.ID ||
+                s.Releases[g.Release]?.Status !== 'approved' ||
+                g.Expires <= Date.now() / 1000
+              "
+              @click="
+                command('reapprove', id, { Grant: { Release: g.Release } })
+              "
+            >
+              {{ t("批准新修订订阅") }}
+            </button>
+            <button v-else @click="command('grant', id)">
+              {{ t("批准") }}
+            </button>
             <button @click="command('refuse', id)">
               {{ t("拒绝") }}
             </button></template

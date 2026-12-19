@@ -21,7 +21,12 @@ function visit(node) {
     ts.forEachChild(node, visit);
 }
 visit(ast);
-for (const file of ["Console.vue", "Standard.vue", "ContractImpact.vue"]) {
+for (const file of [
+    "Console.vue",
+    "Standard.vue",
+    "ContractImpact.vue",
+    "Notices.vue",
+]) {
     const source = readFileSync(file, "utf8");
     for (const [, key] of source.matchAll(/\bt\(["']([^"']+)["']\)/g))
         assert(keys.has(key), key);
