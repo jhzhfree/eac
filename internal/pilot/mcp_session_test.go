@@ -90,7 +90,7 @@ func TestMCPSessionResume(t *testing.T) {
 			}))
 			defer srv.Close()
 			f := Source{Token: secret, Path: "/mcp", Origin: srv.URL, client: srv.Client(), Session: true, Approval: true, Project: "ops", Projection: &contract.MCPProjection{Subject: "owner", Project: "site", Outputs: map[string]contract.Column{"label": {Path: "name", Type: "string"}}}}
-			_, receipt, e := f.callRecords(t.Context(), "agent", "job", M{})
+			_, receipt, e := f.callRecords(t.Context(), "agent", "job", M{}, nil)
 			if (e == nil) != (mode == "ok") || mode == "ok" && receipt != 5 || closed.Load() != 1 || writes.Load() > 1 || f.active != nil {
 				t.Fatal(mode, e, writes.Load(), closed.Load())
 			}

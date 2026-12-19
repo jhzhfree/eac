@@ -12,7 +12,8 @@ import (
 
 // Source allows one stateless MCP tool per deployment-owned alias.
 type Source struct {
-	Session                                                              bool `json:"session,omitempty"`
+	Pagination                                                           *Pagination `json:"pagination,omitempty"`
+	Session                                                              bool        `json:"session,omitempty"`
 	active                                                               *mcpSession
 	Approval                                                             bool `json:"approval,omitempty"`
 	Zone                                                                 string
@@ -38,6 +39,9 @@ func (a *App) RegisterSources(raw string) error {
 			return invalid
 		}
 		if f.Session && f.Projection == nil {
+			return invalid
+		}
+		if f.Pagination != nil && !f.Pagination.valid(f) {
 			return invalid
 		}
 		f.alias = alias
@@ -173,6 +177,12 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 		if e != nil {
 			return nil, denied
 		}
+		if f.Pagination != nil {
+			if !f.Pagination.hide(shape) {
+				return nil, denied
+			}
+			obs["pagination"] = f.Pagination
+		}
 		obs["mcp"] = shape
 		obs["operation"] = f.operation()
 		obs["inputSchema"] = shape.FederationSchema(f.Approval)
@@ -198,7 +208,7 @@ func (f *Source) permittedTool(meta M) bool {
 	return meta["readOnlyHint"] == true
 }
 func (f *Source) binding() string {
-	if f.Session {
+	if f.Session || f.Pagination != nil {
 		return digest([]any{"mcp-session", f.routeHash(), digest(f.Token)})
 	}
 	if f.Approval {
@@ -326,7 +336,7 @@ func (a *App) verifySource(ctx context.Context, r Release) error {
 	return e
 }
 
-func (f *Source) callRecords(ctx context.Context, who, id string, args M) ([]M, int64, error) {
+func (f *Source) callRecords(ctx context.Context, who, id string, args M, check func(context.Context) bool) ([]M, int64, error) {
 	if !f.Approval {
 		id = ""
 	} else if !valid(id) {
@@ -337,19 +347,22 @@ func (f *Source) callRecords(ctx context.Context, who, id string, args M) ([]M, 
 		return nil, 0, err
 	}
 	defer f.end(ctx)
+	return f.collect(ctx, who, id, args, check)
+}
+func (f *Source) callObject(ctx context.Context, tool, who, id string, args M) (M, error) {
 	var res struct {
 		IsError    bool
 		Structured json.RawMessage `json:"structuredContent"`
 		Content    []struct{ Type, Text string }
 	}
-	if e := f.invoke(ctx, "tools/call", M{"name": f.Tool, "arguments": args}, &res, who, f.Project, id); e != nil {
-		return nil, 0, e
+	if e := f.invoke(ctx, "tools/call", M{"name": tool, "arguments": args}, &res, who, f.Project, id); e != nil {
+		return nil, e
 	}
 	if res.IsError {
 		if len(res.Content) == 1 && (res.Content[0].Text == "ACCESS_DENIED" || res.Content[0].Text == "INVALID_CREDENTIAL") {
-			return nil, 0, denied
+			return nil, denied
 		}
-		return nil, 0, downstream
+		return nil, downstream
 	}
 	raw := res.Structured
 	if len(raw) == 0 && len(res.Content) == 1 && res.Content[0].Type == "text" {
@@ -357,11 +370,7 @@ func (f *Source) callRecords(ctx context.Context, who, id string, args M) ([]M, 
 	}
 	obj, e := contract.MCPRecord(raw)
 	if e != nil {
-		return nil, 0, downstream
+		return nil, downstream
 	}
-	rows, receipt, e := f.Projection.ProjectResponse(obj, who, f.Project, id)
-	if e != nil {
-		return nil, 0, denied
-	}
-	return rows, receipt, nil
+	return obj, nil
 }

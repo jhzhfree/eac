@@ -29,6 +29,7 @@ func businessMCP(t *testing.T, remote, approval bool) {
 	if cache == "" {
 		t.Skip("isolated Redis")
 	}
+	paged := remote && !approval
 	secret := iam.ID()
 	var calls, requests atomic.Int32
 	var drift atomic.Bool
@@ -54,9 +55,16 @@ func businessMCP(t *testing.T, remote, approval bool) {
 		switch msg.Method {
 		case "tools/list":
 			schema := M{"type": "object", "properties": M{"code": M{"type": "string"}}, "required": []string{"code"}, "additionalProperties": false}
+			if paged {
+				schema["properties"].(M)["cursor"] = M{"type": "string"}
+			}
 			result["tools"] = []M{{"name": "lookup", "description": "Find stock", "inputSchema": schema, "annotations": M{"readOnlyHint": !approval != drift.Load(), "idempotentHint": approval}}}
 		case "tools/call":
-			if r.Header.Get("X-EAC-Subject") != "agent" || r.Header.Get("X-EAC-Project") != "ops" || msg.Params.Name != "lookup" || len(msg.Params.Arguments) != 1 {
+			size := 1
+			if paged && msg.Params.Arguments["cursor"] == "next" {
+				size = 2
+			}
+			if r.Header.Get("X-EAC-Subject") != "agent" || r.Header.Get("X-EAC-Project") != "ops" || msg.Params.Name != "lookup" || len(msg.Params.Arguments) != size {
 				t.Error("scope")
 			}
 			calls.Add(1)
@@ -65,6 +73,13 @@ func businessMCP(t *testing.T, remote, approval bool) {
 				item["site"] = "other"
 			}
 			data := M{"assets": []M{item}}
+			if paged && msg.Params.Arguments["code"] == "A" {
+				if size == 1 {
+					data["nextCursor"] = "next"
+				} else {
+					item["name"] = "second"
+				}
+			}
 			if approval {
 				id := r.Header.Get("Idempotency-Key")
 				if !valid(id) || id != r.Header.Get("X-EAC-Request-ID") {
@@ -113,6 +128,9 @@ func businessMCP(t *testing.T, remote, approval bool) {
 			t.Fatal("disabled writes")
 		}
 		a.Backend.Writes = true
+	}
+	if paged {
+		config = strings.Replace(config, `"stock":{`, `"stock":{"pagination":{"argument":"cursor","next":"nextCursor","maxPages":3},`, 1)
 	}
 	if a.RegisterSources(config) != nil {
 		t.Fatal("config")
@@ -240,7 +258,13 @@ func businessMCP(t *testing.T, remote, approval bool) {
 	defer a.Cache.Del(ctx, "failures:mcp:stock")
 	call(read, `{"code":"A"}`, 503)
 	a.Cache.Del(ctx, "failures:mcp:stock")
-	if !strings.Contains(call(read, `{"code":"A"}`, 200), "laptop") {
+	extra := int32(0)
+	if paged {
+		extra = 1
+		call(read, `{"code":"A","cursor":"forged"}`, 400)
+	}
+	text := call(read, `{"code":"A"}`, 200)
+	if !strings.Contains(text, "laptop") || paged && !strings.Contains(text, "second") || strings.Contains(text, "nextCursor") {
 		t.Fatal("projection")
 	}
 
@@ -249,12 +273,12 @@ func businessMCP(t *testing.T, remote, approval bool) {
 	if !strings.Contains(call("/mcp/inventory", `{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"lookup","arguments":{"code":"text"}}}`, 200), "structuredContent") {
 		t.Fatal("MCP")
 	}
-	if calls.Load() != 2 {
+	if calls.Load() != 2+extra {
 		t.Fatal("unvalidated call")
 	}
 	call(read, `{"code":"B"}`, 403)
 	call(read, `{"code":"A"}`, 403)
-	if calls.Load() != 3 {
+	if calls.Load() != 3+extra {
 		t.Fatal("quarantine")
 	}
 	drift.Store(true)

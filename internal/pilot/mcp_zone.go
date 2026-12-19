@@ -81,7 +81,7 @@ func (f *Source) routeRecords(ctx context.Context, x System, r Release, who, id 
 		return nil, 0, unavailable
 	}
 	if f.gateway == nil {
-		return f.callRecords(ctx, who, id, args)
+		return f.callRecords(ctx, who, id, args, check)
 	}
 	res, err := f.remote(ctx, federationTask{ApprovalFence: fence, System: x, Manifest: r.Manifest, Arguments: args}, id, who, r.ID, "mcp.invoke", check)
 	if err != nil {
@@ -133,7 +133,7 @@ func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) 
 	if err != nil {
 		return zone.Result{}, err
 	}
-	rows, receipt, err := f.callRecords(ctx, t.Who, t.ID, j.Arguments)
+	rows, receipt, err := f.callRecords(ctx, t.Who, t.ID, j.Arguments, nil)
 	if err == denied {
 		return zone.Result{Isolated: true}, nil
 	}
