@@ -16,6 +16,7 @@ const alert = ref(alerts[0]),
   minutes = ref(30),
   busy = ref(false),
   failed = ref(false);
+const cluster = ref<{ reachable: number; total: number; synced: boolean }>();
 const rows = ref<
   { id: string; alert: string; reason: string; endsAt: string }[]
 >([]);
@@ -24,7 +25,13 @@ async function refresh(change?: object) {
   busy.value = true;
   try {
     if (change) await props.api(endpoint, change);
-    const data = (await props.api(endpoint)) as { items: typeof rows.value };
+    const data = (await props.api(endpoint)) as {
+      items: typeof rows.value;
+      reachable: number;
+      total: number;
+      synced: boolean;
+    };
+    cluster.value = data;
     if (!Array.isArray(data.items)) throw Error();
     rows.value = data.items;
     failed.value = false;
@@ -48,6 +55,10 @@ function update(id?: string) {
   <details @toggle="($event.target as HTMLDetailsElement).open && refresh()">
     <summary>{{ t("告警静默") }}</summary>
     <p v-if="failed" role="alert">{{ t("请刷新并核对静默状态") }}</p>
+    <p v-if="cluster && cluster.total > 1 && !failed">
+      {{ t("告警节点可达") }} {{ cluster.reachable }}/{{ cluster.total }} ·
+      {{ t(cluster.synced ? "静默已同步" : "静默同步待确认") }}
+    </p>
     <button :disabled="busy" @click="refresh()">{{ t("刷新") }}</button>
     <form v-if="role === 'operator'" @submit.prevent="update()">
       <label

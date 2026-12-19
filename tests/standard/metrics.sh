@@ -4,6 +4,7 @@ set -eu
 umask 077
 dir=$(mktemp -d)
 cleanup() {
+    if [ -n "${probe:-}" ]; then docker rm -f "$probe" >/dev/null; fi
     for id in ${alerts:-} ${monitor:-} ${db:-}; do docker stop -t 2 "$id" >/dev/null || true; done
     if [ -n "${net:-}" ]; then docker network rm "$net" >/dev/null; fi
     rm -f "$dir/test" "$dir/token"
@@ -22,7 +23,9 @@ prom() {
     docker run --rm --network "$net" --user "$(id -u):$(id -g)" \
         -v "$PWD/deploy/monitoring:/etc/prometheus:ro" -v "$dir:/run/eac/metrics:ro" "$@"
 }
-prom -v "$PWD/deploy/monitoring/targets:/etc/eac-alerts:ro" --entrypoint /bin/promtool "$image" check config /etc/prometheus/prometheus.yml
+targets=targets
+if [ "${EAC_TEST_ALERT_HA:-}" = 1 ]; then targets=ha-targets; fi
+prom -v "$PWD/deploy/monitoring/$targets:/etc/eac-alerts:ro" --entrypoint /bin/promtool "$image" check config /etc/prometheus/prometheus.yml
 am=$(awk '/image: prom\/alertmanager:/{print $2}' deploy/compose/alerts.yaml)
 openssl rand -hex 32 >"$dir/alerts/token"
 echo http://eac:8080/slack >"$dir/alerts/slack-url"
@@ -33,11 +36,44 @@ alert() {
         -v "$dir/alerts:/run/eac/alerts:ro" "$@"
 }
 alert --entrypoint /bin/amtool "$am" check-config /etc/alertmanager/alertmanager.yml
+if [ "$targets" = ha-targets ]; then
+    alerts=""
+    for name in alertmanager alertmanager-b alertmanager-c; do
+        set --
+        for other in alertmanager alertmanager-b alertmanager-c; do
+            if [ "$other" != "$name" ]; then set -- "$@" "--cluster.peer=$other:9094"; fi
+        done
+        node=$(alert -d --network-alias "$name" --tmpfs /alertmanager:mode=1777 "$am" \
+            --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager \
+            --cluster.listen-address=0.0.0.0:9094 "$@")
+        alerts="$alerts $node"
+    done
+else
 alerts=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias alertmanager --tmpfs /alertmanager:mode=1777 "$am" \
     --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager --cluster.listen-address=)
+fi
 # Accelerate evaluation only. Use the shipped routing, grouping and receiver.
 sed 's/15s/1s/g' deploy/monitoring/prometheus.yml >"$dir/prometheus.yml"
 sed 's/for: 1m/for: 5s/g' deploy/monitoring/rules.yml >"$dir/rules.yml"
+if [ "$targets" = ha-targets ]; then
+    for i in $(seq 1 40); do
+        if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+        sleep 1
+    done
+    probe=$(docker run -d --network "$net" -v "$dir:/run/eac/metrics:ro" \
+        -e EAC_TEST_DATABASE="postgres://postgres:$pass@database/postgres?sslmode=disable" -e EAC_TEST_ALERT_HA=1 \
+        --entrypoint /run/eac/metrics/test postgres:17-alpine -test.run '^TestSilenceCluster$' -test.v)
+    for i in $(seq 1 65); do
+        if docker logs "$probe" 2>&1 | grep -q 'replicated silence'; then docker kill "$node"; alerts=${alerts% "$node"}; break; fi
+        if [ "$(docker inspect -f '{{.State.Running}}' "$probe")" = false ]; then break; fi
+        sleep 1
+    done
+    status=$(docker wait "$probe")
+    docker logs "$probe"
+    docker rm "$probe"
+    probe=""
+    exit "$status"
+fi
 monitor=$(prom -d --network-alias monitor --tmpfs /prometheus:mode=1777 \
     -v "$PWD/deploy/monitoring/targets:/etc/eac-alerts:ro" "$image" \
     --config.file=/run/eac/metrics/prometheus.yml --storage.tsdb.path=/prometheus)

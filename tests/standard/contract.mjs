@@ -50,6 +50,9 @@ try {
                 }
                 return route.fulfill({
                     json: {
+                        reachable: 3,
+                        total: 3,
+                        synced: true,
                         items: silenced
                             ? [
                                   {
@@ -391,6 +394,7 @@ try {
     );
     await page.getByText("Contract notifications · Unread 1").click();
     await page.getByText("Alert silences").click();
+    await page.getByText(/Silences synchronized/).waitFor();
     await click("Create silence");
     await click("Expire silence");
     await page

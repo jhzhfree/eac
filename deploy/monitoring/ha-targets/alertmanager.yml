@@ -1,0 +1,1 @@
+- targets: [alertmanager:9093, alertmanager-b:9093, alertmanager-c:9093]

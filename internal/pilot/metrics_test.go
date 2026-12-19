@@ -170,3 +170,39 @@ func TestPrometheusLive(t *testing.T) {
 	}
 	t.Fatal("expected a scraped failing scope")
 }
+
+func TestSilenceCluster(t *testing.T) {
+	if os.Getenv("EAC_TEST_ALERT_HA") != "1" {
+		t.Skip("requires metrics.sh HA mode")
+	}
+	a := App{DB: isolatedDB(t), Backend: &Backend{Environment: "test"}}
+	if a.RegisterAlertmanager("http://alertmanager:9093,http://alertmanager-b:9093,http://alertmanager-c:9093", "", "") != nil {
+		t.Fatal("config")
+	}
+	wait := func(count, items int, synced bool) {
+		t.Helper()
+		var list M
+		for range 55 {
+			list, _ = a.silences(httptest.NewRequest("GET", "/", nil), Actor{"audit", "auditor"})
+			if list["reachable"] == count && list["synced"] == synced && len(list["items"].([]M)) == items {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatal("cluster timeout", list)
+	}
+	post := func(body string) M {
+		out, e := a.silences(httptest.NewRequest("POST", "/", strings.NewReader(body)), Actor{"ops", "operator"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return out
+	}
+	wait(3, 0, true)
+	row := post(`{"alert":"EACDeliveryBlocked","minutes":5,"reason":"maintenance"}`)
+	wait(3, 1, true)
+	t.Log("replicated silence")
+	wait(2, 1, false)
+	post(`{"id":"` + row["id"].(string) + `","reason":"done"}`)
+	wait(2, 0, false)
+}

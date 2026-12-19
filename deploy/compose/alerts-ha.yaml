@@ -1,0 +1,47 @@
+services:
+  eac:
+    environment:
+      EAC_ALERTMANAGER_URL: http://alertmanager:9093,http://alertmanager-b:9093,http://alertmanager-c:9093
+  prometheus:
+    volumes:
+      - ../monitoring/ha-targets:/etc/eac-alerts:ro
+  alertmanager:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=0.0.0.0:9094
+      - --cluster.peer=alertmanager-b:9094
+      - --cluster.peer=alertmanager-c:9094
+    volumes:
+      - ../monitoring/alertmanager-multi.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${EAC_ALERT_DIR:?set dedicated alert receiver directory}:/run/eac/alerts:ro
+      - alertmanager-data:/alertmanager
+  alertmanager-b:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=0.0.0.0:9094
+      - --cluster.peer=alertmanager:9094
+      - --cluster.peer=alertmanager-c:9094
+    volumes:
+      - ../monitoring/alertmanager-multi.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${EAC_ALERT_DIR:?set dedicated alert receiver directory}:/run/eac/alerts:ro
+      - alertmanager-b-data:/alertmanager
+  alertmanager-c:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=0.0.0.0:9094
+      - --cluster.peer=alertmanager:9094
+      - --cluster.peer=alertmanager-b:9094
+    volumes:
+      - ../monitoring/alertmanager-multi.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${EAC_ALERT_DIR:?set dedicated alert receiver directory}:/run/eac/alerts:ro
+      - alertmanager-c-data:/alertmanager
+volumes:
+  alertmanager-data:
+  alertmanager-b-data:
+  alertmanager-c-data:

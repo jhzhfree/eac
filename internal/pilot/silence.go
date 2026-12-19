@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jhzhfree/eac/internal/contract"
@@ -16,19 +17,41 @@ import (
 type alertClient struct {
 	backend *Backend
 	token   string
+	peers   []*alertClient
 }
 
 func (a *App) RegisterAlertmanager(endpoint, network, file string) error {
-	if a.Backend.Environment == "test" && endpoint == "http://alertmanager:9093" && file == "" {
-		a.manager = &alertClient{backend: &Backend{Endpoint: endpoint, client: &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}}
-		return nil
+	urls := strings.Split(endpoint, ",")
+	if len(urls) != 1 && len(urls) != 3 {
+		return invalid
+	}
+	seen := map[string]bool{}
+	clients := make([]*alertClient, 0, len(urls))
+	for _, url := range urls {
+		if seen[url] {
+			return invalid
+		}
+		seen[url] = true
+		client, e := a.alertEndpoint(url, network, file)
+		if e != nil {
+			return e
+		}
+		clients = append(clients, client)
+	}
+	a.manager = clients[0]
+	a.manager.peers = clients[1:]
+	return nil
+}
+func (a *App) alertEndpoint(endpoint, network, file string) (*alertClient, error) {
+	local := endpoint == "http://alertmanager:9093" || endpoint == "http://alertmanager-b:9093" || endpoint == "http://alertmanager-c:9093"
+	if a.Backend.Environment == "test" && local && file == "" {
+		return &alertClient{backend: &Backend{Endpoint: endpoint, client: &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}}, nil
 	}
 	b, e := pinnedHTTPS(endpoint, network, false)
 	if e != nil || !filepath.IsAbs(file) {
-		return invalid
+		return nil, invalid
 	}
-	a.manager = &alertClient{b, file}
-	return nil
+	return &alertClient{backend: b, token: file}, nil
 }
 
 func (c *alertClient) call(ctx context.Context, method, path string, in, out any) error {
@@ -110,6 +133,60 @@ func (s silence) managed() string {
 	return alert
 }
 
+type silenceView struct {
+	rows             []silence
+	owner            map[string]*alertClient
+	reachable, total int
+	synced           bool
+}
+
+// Compare active managed data across all reachable peers. Mutations are
+// sent once, even if the selected peer times out after applying a change.
+func (c *alertClient) view(ctx context.Context) silenceView {
+	clients := append([]*alertClient{c}, c.peers...)
+	type result struct {
+		rows []silence
+		err  error
+	}
+	results := make([]result, len(clients))
+	var wg sync.WaitGroup
+	for i, peer := range clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i].err = peer.call(ctx, "GET", "silences?filter=job%3Deac", nil, &results[i].rows)
+		}()
+	}
+	wg.Wait()
+	v := silenceView{owner: map[string]*alertClient{}, total: len(clients), synced: true}
+	var first string
+	for i, r := range results {
+		if r.err != nil || r.rows == nil {
+			v.synced = false
+			continue
+		}
+		v.reachable++
+		v.owner[""] = clients[i]
+		active := map[string]silence{}
+		for _, row := range r.rows {
+			if row.managed() == "" {
+				continue
+			}
+			active[row.ID] = row
+			if v.owner[row.ID] == nil {
+				v.rows = append(v.rows, row)
+				v.owner[row.ID] = clients[i]
+			}
+		}
+		hash := digest(active)
+		if first != "" && first != hash {
+			v.synced = false
+		}
+		first = hash
+	}
+	return v
+}
+
 // The management API accepts exact EAC alert names only. Keep the audit
 // intent durable before the external mutation, including ambiguous timeouts.
 func (a *App) silences(r *http.Request, u Actor) (M, error) {
@@ -138,7 +215,11 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 			var out struct {
 				ID string `json:"silenceID"`
 			}
-			if a.manager.call(ctx, "POST", "silences", row, &out) != nil || len(out.ID) != 36 || !valid(out.ID) {
+			peer := a.manager
+			if len(peer.peers) > 0 {
+				peer = peer.view(ctx).owner[""]
+			}
+			if peer == nil || peer.call(ctx, "POST", "silences", row, &out) != nil || len(out.ID) != 36 || !valid(out.ID) {
 				return nil, unavailable
 			}
 			if a.event(ctx, u.ID, "silence.created", out.ID, M{"alert": b.Alert}) != nil {
@@ -150,12 +231,12 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 			return nil, invalid
 		}
 	}
-	var rows []silence
-	if a.manager.call(ctx, "GET", "silences?filter=job%3Deac", nil, &rows) != nil {
+	v := a.manager.view(ctx)
+	if v.reachable == 0 {
 		return nil, unavailable
 	}
 	items := []M{}
-	for _, row := range rows {
+	for _, row := range v.rows {
 		name := row.managed()
 		if name == "" {
 			continue
@@ -164,7 +245,7 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 			if a.event(ctx, u.ID, "silence.expire.request", row.ID, M{"reason": b.Reason, "alert": name}) != nil {
 				return nil, unavailable
 			}
-			if a.manager.call(ctx, "DELETE", "silence/"+row.ID, nil, nil) != nil {
+			if v.owner[row.ID].call(ctx, "DELETE", "silence/"+row.ID, nil, nil) != nil {
 				return nil, unavailable
 			}
 			if a.event(ctx, u.ID, "silence.expired", row.ID, M{"alert": name}) != nil {
@@ -177,5 +258,5 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 	if b.ID != "" {
 		return nil, conflict
 	}
-	return M{"items": items}, nil
+	return M{"items": items, "reachable": v.reachable, "total": v.total, "synced": v.synced}, nil
 }
