@@ -1,0 +1,16 @@
+services:
+  prometheus:
+    volumes:
+      - ../monitoring/targets:/etc/eac-alerts:ro
+  alertmanager:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${EAC_ALERT_DIR:?set dedicated alert receiver directory}:/run/eac/alerts:ro
+      - alerts-data:/alertmanager
+volumes:
+  alerts-data:

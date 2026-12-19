@@ -8,3 +8,7 @@ scrape_configs:
       credentials_file: /run/eac/metrics/token
     static_configs:
       - targets: ["eac:8080"]
+alerting:
+  alertmanagers:
+    - file_sd_configs:
+        - files: ["/etc/eac-alerts/*.yml"]

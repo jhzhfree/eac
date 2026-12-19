@@ -64,7 +64,28 @@ func TestPrometheusLive(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	srv := http.Server{Handler: a.Handler(""), ReadHeaderTimeout: time.Second * 3}
+	events := make(chan string, 8)
+	mux := http.NewServeMux()
+	mux.Handle("/", a.Handler(""))
+	mux.HandleFunc("POST /notify", func(w http.ResponseWriter, r *http.Request) {
+		key, e := tokenFile("/run/eac/metrics/alerts/token")
+		var payload struct {
+			Status, Receiver string
+			GroupLabels      map[string]string
+		}
+		if e != nil || bearer(r) != key || json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Receiver != "eac-ops" {
+			w.WriteHeader(403)
+			return
+		}
+		if payload.GroupLabels["alertname"] == "EACLeaseUnhealthy" {
+			select {
+			case events <- payload.Status:
+			default:
+			}
+		}
+		w.WriteHeader(204)
+	})
+	srv := http.Server{Handler: mux, ReadHeaderTimeout: time.Second * 3}
 	defer srv.Close()
 	go func() { _ = srv.Serve(listener) }()
 	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -80,6 +101,26 @@ func TestPrometheusLive(t *testing.T) {
 		e = json.NewDecoder(resp.Body).Decode(&body)
 		resp.Body.Close()
 		if e == nil && len(body.Data.Result) == 1 {
+			for _, want := range []string{"firing", "resolved"} {
+				deadline := time.After(100 * time.Second)
+			wait:
+				for {
+					select {
+					case got := <-events:
+						if got == want {
+							t.Log("alertmanager", got)
+							break wait
+						}
+					case <-deadline:
+						t.Fatal("missing", want)
+					}
+				}
+				if want == "firing" {
+					if _, e = a.DB.Exec(t.Context(), "DELETE FROM eac_lease_health WHERE scope='example'"); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
 			return
 		}
 	}
