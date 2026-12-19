@@ -13,6 +13,7 @@ import (
 
 type leaseGroup struct {
 	root, replica string
+	original      map[string]os.FileInfo
 }
 
 // OpenReplicaQueue enables takeover only on an explicitly provisioned shared
@@ -28,6 +29,7 @@ func (a *App) OpenReplicaQueue(root, keyFile, replica string) error {
 		return invalid
 	}
 	g := &leaseGroup{root: root, replica: replica}
+	g.original = map[string]os.FileInfo{}
 	if _, e := g.members(); e != nil {
 		return e
 	}
@@ -53,11 +55,26 @@ func (g *leaseGroup) members() ([]string, error) {
 		return nil, invalid
 	}
 	var names []string
+	initial := len(g.original) == 0
 	for _, v := range entries {
 		if !valid(v.Name()) || !v.IsDir() {
 			return nil, invalid
 		}
+		info, err := v.Info()
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return nil, invalid
+		}
+		if initial {
+			g.original[v.Name()] = info
+		} else if old, ok := g.original[v.Name()]; ok && !os.SameFile(old, info) {
+			return nil, invalid
+		}
 		names = append(names, v.Name())
+	}
+	for name := range g.original {
+		if !slices.Contains(names, name) {
+			return nil, invalid
+		}
 	}
 	if !slices.Contains(names, g.replica) {
 		return nil, invalid

@@ -121,8 +121,12 @@ func (b *baoClient) call(ctx context.Context, method, path string, payload []byt
 	if resp.StatusCode != 200 {
 		return unavailable
 	}
-	data, e := io.ReadAll(io.LimitReader(resp.Body, 32769))
-	if e != nil || len(data) > 32768 || !contract.Unique(data, false) || json.Unmarshal(data, out) != nil {
+	limit := 32768
+	if method == "LIST" {
+		limit = 2 << 20
+	}
+	data, e := io.ReadAll(io.LimitReader(resp.Body, int64(limit+1)))
+	if e != nil || len(data) > limit || !contract.Unique(data, false) || json.Unmarshal(data, out) != nil {
 		return unavailable
 	}
 	return nil
@@ -178,7 +182,7 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	binding := p.binding
 	role := strings.TrimPrefix(binding.Version, "lease:")
 	r, ok := b.cfg.Roles[role]
-	if b.queue == nil || !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
+	if b.queue == nil || !b.queue.attached() || !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
 		return nil, denied
 	}
 	select {

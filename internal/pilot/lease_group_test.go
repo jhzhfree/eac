@@ -126,3 +126,22 @@ func TestLeaseInventory(t *testing.T) {
 		t.Fatal("missing compensation")
 	}
 }
+
+func TestLeaseVolumeReplacement(t *testing.T) {
+	replicas := leaseReplicas(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unsafe remote operation") })
+	old := replicas[0].bao.queue
+	b := replicas[2].bao
+	path := old.dir.Name()
+	if e := os.Rename(path, t.TempDir()+"/detached"); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(path, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if old.attached() || old.store("test", time.Now()) == nil || old.ack("test") {
+		t.Fatal("used replacement queue")
+	}
+	if n, e := b.compensate(t.Context(), "apps/creds/reader/", []string{"active"}); e == nil || n != 0 {
+		t.Fatal("misclassified inaccessible journal")
+	}
+}

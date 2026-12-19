@@ -99,7 +99,18 @@ func (a *App) loadQueue(dir, key string) error {
 	return nil
 }
 
+func (q *leaseQueue) attached() bool {
+	dir, e := q.dir.Stat()
+	if e != nil {
+		return false
+	}
+	current, e := os.Lstat(q.dir.Name())
+	return e == nil && current.IsDir() && current.Mode().Perm()&0077 == 0 && os.SameFile(dir, current)
+}
 func (q *leaseQueue) store(id string, expiry time.Time) error {
+	if !q.attached() {
+		return unavailable
+	}
 	name := digest(id) + ".lease"
 	blob, e := q.codec.seal(q.namespace+name, leaseEntry{id, expiry})
 	if e != nil {
@@ -119,6 +130,9 @@ func (q *leaseQueue) store(id string, expiry time.Time) error {
 	return nil
 }
 func (q *leaseQueue) ack(id string) bool {
+	if !q.attached() {
+		return false
+	}
 	e := os.Remove(filepath.Join(q.dir.Name(), digest(id)+".lease"))
 	return (e == nil || errors.Is(e, os.ErrNotExist)) && q.dir.Sync() == nil
 }

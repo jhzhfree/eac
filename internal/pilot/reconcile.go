@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -56,7 +57,7 @@ func (b *baoClient) reconcile(ctx context.Context) {
 		if err == noInventory {
 			continue
 		}
-		if err != nil || result.Data.Keys == nil || len(result.Data.Keys) > 1024 {
+		if err != nil || result.Data.Keys == nil || len(result.Data.Keys) > 8192 {
 			log.Print("credential.inventory.unavailable")
 			continue
 		}
@@ -97,7 +98,7 @@ func (b *baoClient) compensate(ctx context.Context, prefix string, keys []string
 			return 0, unavailable
 		}
 		for _, entry := range entries {
-			if !entry.Type().IsRegular() {
+			if !entry.Type().IsRegular() || filepath.Ext(entry.Name()) != ".lease" || !keyVersion.MatchString(strings.TrimSuffix(entry.Name(), ".lease")) {
 				return 0, invalid
 			}
 			known[entry.Name()] = true
