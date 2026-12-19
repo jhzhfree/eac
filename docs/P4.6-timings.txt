@@ -1,0 +1,138 @@
+## c62c081 adaptive
+driver mask=0x1 services mask=0x1e
+checkpoint_completion_target=0.95
+checkpoint_timeout=15min
+fsync=on
+max_wal_size=4GB
+shared_buffers=512MB
+synchronous_commit=on
+revision=c62c081779b9964201072bf816b18218d15a4c5e pg=sha256:7a4a35fba84fbf010e1388d4807ed33b4d0ae96fb75486f97a5955de16eece97 cache=sha256:125e907f48192dc95cdb5ba4dcf8da5ddf10f59561001f7e3ada0c5ff53b33f1 rps=300 warm=300 steady=1800
+pool=8 catchup=raw
+2026/12/19 06:09:08 verified CPU mask 0x1e for /usr/local/bin/postgres
+2026/12/19 06:09:09 verified CPU mask 0x1e for /usr/local/bin/redis-server
+2026/12/19 06:09:17 verified CPU mask 0x1e for /bench
+2026/12/19 06:09:24 verified CPU mask 0x1e for /bench
+2026/12/19 06:09:31 verified CPU mask 0x1e for /bench
+2026/12/19 06:09:37 verified CPU mask 0x1e for /bench
+rolling_pace=1
+2026/12/19 06:09:44 verified CPU mask 0x1 for /bench
+    capacity_test.go:234: phase=0 shared=false slot_limit=16
+    capacity_test.go:308: phase=0 active_limit_hits=2864 spill=adaptive diverted=1720
+    capacity_test.go:324: phase=0 requests=90000 elapsed=5m0.067058521s p95=209.224919ms p99=364.400372ms errors=map[]
+    capacity_test.go:325: phase=0 e2e_p999=529.812295ms e2e_p9999=658.770851ms e2e_max=725.617424ms over_500ms=145 over_1s=0
+    capacity_test.go:330: platform p95=89.408422ms p99=173.876972ms
+    timing_test.go:107: pool p95=680.241µs p99=12.964652ms max=245.730749ms
+    timing_test.go:107: postgres p95=46.921799ms p99=95.712604ms max=318.917999ms
+    timing_test.go:107: redis p95=12.521926ms p99=33.157054ms max=223.234182ms
+    timing_test.go:107: issuer p95=17.853897ms p99=45.373997ms max=295.972771ms
+    timing_test.go:107: backend p95=32.765782ms p99=54.749229ms max=210.896842ms
+    timing_test.go:107: launch p95=109.873217ms p99=235.200539ms max=358.234569ms
+    capacity_test.go:234: phase=1 shared=false slot_limit=16
+    capacity_test.go:308: phase=1 active_limit_hits=9375 spill=adaptive diverted=5822
+    capacity_test.go:324: phase=1 requests=540000 elapsed=30m0.355133552s p95=232.680561ms p99=536.192614ms errors=map[]
+    capacity_test.go:325: phase=1 e2e_p999=879.704234ms e2e_p9999=1.062419541s e2e_max=1.162142006s over_500ms=6386 over_1s=89
+    capacity_test.go:330: platform p95=62.66307ms p99=143.411429ms
+    timing_test.go:107: pool p95=173.892µs p99=8.033411ms max=645.791381ms
+    timing_test.go:107: postgres p95=35.180164ms p99=83.442665ms max=874.806678ms
+    timing_test.go:107: redis p95=7.672515ms p99=26.125149ms max=245.32034ms
+    timing_test.go:107: issuer p95=10.544662ms p99=34.460917ms max=259.971012ms
+    timing_test.go:107: backend p95=28.524588ms p99=49.988799ms max=386.549251ms
+    timing_test.go:107: launch p95=146.486516ms p99=467.759801ms max=958.970906ms
+    capacity_test.go:356: verified 630000 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (2110.36s)
+--- PASS: TestSnapshotQueue (0.20s)
+
+## 2eb7b1a balanced
+driver mask=0x1 services mask=0x1e
+checkpoint_completion_target=0.95
+checkpoint_timeout=15min
+fsync=on
+max_wal_size=4GB
+shared_buffers=512MB
+synchronous_commit=on
+revision=2eb7b1a01a701a4a28bf801c9e7a79a945dc8e3b pg=sha256:7a4a35fba84fbf010e1388d4807ed33b4d0ae96fb75486f97a5955de16eece97 cache=sha256:125e907f48192dc95cdb5ba4dcf8da5ddf10f59561001f7e3ada0c5ff53b33f1 rps=300 warm=300 steady=1800
+pool=8 catchup=raw
+2026/12/19 06:48:57 verified CPU mask 0x1e for /usr/local/bin/postgres
+2026/12/19 06:48:58 verified CPU mask 0x1e for /usr/local/bin/redis-server
+2026/12/19 06:49:14 verified CPU mask 0x1e for /bench
+2026/12/19 06:49:21 verified CPU mask 0x1e for /bench
+2026/12/19 06:49:26 verified CPU mask 0x1e for /bench
+2026/12/19 06:49:31 verified CPU mask 0x1e for /bench
+rolling_pace=1
+2026/12/19 06:49:39 verified CPU mask 0x1 for /bench
+    capacity_test.go:215: rolling windows 10ms/100ms/1s=[5 42 319]
+    capacity_test.go:239: phase=0 shared=false slot_limit=16
+    capacity_test.go:315: phase=0 active_limit_hits=319 spill=balanced diverted=251
+    capacity_test.go:331: phase=0 requests=90000 elapsed=5m0.067540646s p95=84.178385ms p99=142.671917ms errors=map[]
+    capacity_test.go:332: phase=0 e2e_p999=220.505528ms e2e_p9999=287.544923ms e2e_max=322.513356ms over_500ms=0 over_1s=0
+    capacity_test.go:337: platform p95=38.771808ms p99=94.363796ms
+    timing_test.go:107: pool p95=84.819µs p99=3.118695ms max=152.432733ms
+    timing_test.go:107: postgres p95=22.073636ms p99=59.67439ms max=281.387281ms
+    timing_test.go:107: redis p95=4.383337ms p99=12.868708ms max=154.053867ms
+    timing_test.go:107: issuer p95=5.987706ms p99=20.051931ms max=148.509151ms
+    timing_test.go:107: backend p95=24.388616ms p99=38.646949ms max=157.086114ms
+    timing_test.go:107: launch p95=5.969219ms p99=45.550572ms max=166.961345ms
+    capacity_test.go:239: phase=1 shared=false slot_limit=16
+    capacity_test.go:315: phase=1 active_limit_hits=496 spill=balanced diverted=391
+    capacity_test.go:331: phase=1 requests=540000 elapsed=30m0.243498017s p95=60.788908ms p99=116.036462ms errors=map[]
+    capacity_test.go:332: phase=1 e2e_p999=189.242258ms e2e_p9999=286.979852ms e2e_max=470.340682ms over_500ms=0 over_1s=0
+    capacity_test.go:337: platform p95=23.56143ms p99=63.533126ms
+    timing_test.go:107: pool p95=52.529µs p99=1.283594ms max=167.66785ms
+    timing_test.go:107: postgres p95=15.104915ms p99=36.690117ms max=256.486378ms
+    timing_test.go:107: redis p95=2.775208ms p99=7.081295ms max=137.259117ms
+    timing_test.go:107: issuer p95=3.567734ms p99=10.001769ms max=137.36019ms
+    timing_test.go:107: backend p95=23.144926ms p99=30.221596ms max=193.19312ms
+    timing_test.go:107: launch p95=2.651028ms p99=42.482394ms max=162.766425ms
+    capacity_test.go:363: verified 630000 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (2108.59s)
+--- PASS: TestSnapshotQueue (0.10s)
+
+## initial route failure
+nginx: [error] invalid PID number "" in "/run/nginx.pid"
+
+## majority election and rerouting
+majority=2/3 winner=alternate old_writer_fenced=true
+psql: error: connection to writer [address omitted] failed: server closed the connection unexpectedly
+PASS writer:5432 paused candidate excluded, epoch and receipt verified, reconnected write in 6.01s
+majority=2/3 winner=replica old_writer_fenced=true
+PASS writer:6379 replay rejected, reconnected write in 8.36s
+
+## paired restore
+PASS append-only grants
+PASS independent archive, restore to staging and legal hold
+PASS both source write barriers and duplicate target refusal
+PASS identity inventory detects value changes at equal row count
+PASS interrupted paired restore cannot activate
+PASS invalid incident and wrong identity key rejected before business restore
+checkpoint_age_seconds=10.076
+verified control tables=6 rows=8 sequences=1
+verified identity tables=76 rows=1 sequences=8
+PASS dual restore, revocation quarantine, single receipt, gate opened after 7s
+PASS altered backup rejected
+
+## automatic regression
+PASS fenced promotion, replay >= 0/3004350, revoked, receipt unique, epoch rotated, automatic=True interval=3.35s
+PASS automatic=True cache fenced, replay rejected, fresh marker accepted in 6.74s
+
+## planned PostgreSQL
+PASS fenced promotion, replay >= 0/3004350, revoked, receipt unique, epoch rotated, automatic=False interval=1.36s
+
+## planned Redis
+PASS automatic=False cache fenced, replay rejected, fresh marker accepted in 1.41s
+
+## cluster
+PASS three production replicas, TLS, restricted database role and missing credentials
+PASS issuer outage blocks three replicas, one alert
+
+## physical backup
+PASS verified physical backup, WAL archive, synchronous replication, fenced promotion and revocation watermark
+
+## Casdoor
+--- PASS: TestCasdoor (0.17s)
+    --- PASS: TestCasdoor/valid (0.06s)
+    --- PASS: TestCasdoor/wrong-audience (0.07s)
+    --- PASS: TestCasdoor/wrong-secret (0.01s)
+--- PASS: TestMachineBinding (0.00s)
+
+## test key
+Signature Verified Successfully
