@@ -47,8 +47,23 @@ wait_for_commit queue-a
 # Lose one DCS voter before the primary. Patroni must retain quorum.
 compose kill -s SIGKILL dcs3
 compose kill -s SIGKILL queue-a
-wait_for_commit queue-b
+check queue-b primary
+# The application transaction must wait on synchronous replication while
+# the elected writer is alone, including after multiple Patroni cycles.
+waiting() {
+    compose exec -T queue-b psql -h /tmp -Atc "SELECT count(*) FROM pg_stat_activity WHERE wait_event='SyncRep' AND query ILIKE 'commit%'"
+}
+for i in $(seq 1 30); do
+    if [ "$(waiting)" -ge 1 ]; then break; fi
+    sleep 1
+done
+test "$(waiting)" -ge 1
+sleep 7
+test "$(waiting)" -ge 1
+if docker logs "$watcher" 2>&1 | grep -q 'committed queue-b'; then exit 1; fi
+echo "PASS: no commit acknowledgement without a synchronous replica"
 compose start dcs3 queue-a
+wait_for_commit queue-b
 status=$(docker wait "$watcher")
 docker logs "$watcher"
 test "$status" = 0
@@ -58,3 +73,19 @@ for node in queue-a queue-b; do
     test "$(compose exec -T "$node" psql -h /tmp -Atc 'SELECT count(*) FROM eac_lease')" = 3
 done
 echo "PASS: synchronous replica caught up after automatic failback"
+
+# Lose DCS majority. Verify demotion from the database itself, not just REST.
+compose kill -s SIGKILL dcs2 dcs3
+sleep 30
+for round in 1 2 3; do
+    for node in queue-a queue-b; do
+        compose exec -T "$node" sh -ec '
+            if pg_isready -h /tmp -q; then
+                test "$(psql -h /tmp -Atc "SELECT pg_is_in_recovery()")" = t
+            fi
+            test "$(curl -s -o /dev/null --max-time 5 -w "%{http_code}" localhost:8008/primary)" = 503
+        '
+    done
+    sleep 2
+done
+echo "PASS: no writable leader after loss of DCS majority"

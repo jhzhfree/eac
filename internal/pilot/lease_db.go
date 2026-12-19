@@ -72,14 +72,29 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 	}
 	// Keep the control pool free while the queue fails over. Validate both
 	// newly dialed hosts and idle connections that may have been demoted.
+	strict := os.Getenv("EAC_LEASE_STRICT_SYNC")
+	if strict != "" && strict != "true" && strict != "false" {
+		return noop, invalid
+	}
+	if strict == "true" {
+		cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "remote_apply"
+	}
 	cfg.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
 	cfg.ConnConfig.ConnectTimeout = 2 * time.Second
 	cfg.MinConns = 0
 	cfg.MaxConns = min(cfg.MaxConns, 8)
 	cfg.PrepareConn = func(ctx context.Context, c *pgx.Conn) (bool, error) {
 		var writable bool
-		err := c.QueryRow(ctx, "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'").Scan(&writable)
-		return err == nil && writable, nil
+		var protected bool
+		err := c.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off',
+ current_setting('synchronous_commit')='remote_apply' AND btrim(current_setting('synchronous_standby_names'))<>''`).Scan(&writable, &protected)
+		if err != nil || !writable {
+			return false, nil
+		}
+		if strict == "true" && !protected {
+			return false, unavailable
+		}
+		return true, nil
 	}
 	db, e := pgxpool.NewWithConfig(ctx, cfg)
 	if e != nil {

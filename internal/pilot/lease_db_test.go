@@ -41,6 +41,12 @@ func TestDBLease(t *testing.T) {
 	}
 	t.Setenv("EAC_LEASE_MODE", "postgres")
 	t.Setenv("EAC_LEASE_KEY_FILE", key)
+	t.Setenv("EAC_LEASE_STRICT_SYNC", "true")
+	if closeDB, err := a.ConfigureLeaseQueue(); err != unavailable {
+		closeDB()
+		t.Fatal("standalone database passed strict guard", err)
+	}
+	t.Setenv("EAC_LEASE_STRICT_SYNC", "false")
 	closeQueue, e := a.ConfigureLeaseQueue()
 	defer closeQueue()
 	if e != nil {

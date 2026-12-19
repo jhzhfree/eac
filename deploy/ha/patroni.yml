@@ -10,11 +10,15 @@ bootstrap:
     retry_timeout: 5
     maximum_lag_on_failover: 0
     synchronous_mode: true
+    synchronous_mode_strict: true
+    synchronous_node_count: 1
+    failsafe_mode: false
     check_timeline: true
     postgresql:
       use_pg_rewind: true
       use_slots: true
       parameters:
+        synchronous_commit: remote_apply
         wal_log_hints: "on"
         password_encryption: scram-sha-256
   initdb:

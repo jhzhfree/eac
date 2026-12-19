@@ -32,6 +32,7 @@ func TestQueueElection(t *testing.T) {
 		t.Fatal("key")
 	}
 	t.Setenv("EAC_LEASE_MODE", "postgres")
+	t.Setenv("EAC_LEASE_STRICT_SYNC", "true")
 	t.Setenv("EAC_LEASE_KEY_FILE", key)
 	a := App{DB: db, Backend: &Backend{Environment: "test", Zone: "local"}, bao: &baoClient{}}
 	closeQueue, e := a.ConfigureLeaseQueue()
