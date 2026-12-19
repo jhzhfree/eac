@@ -175,6 +175,50 @@ try {
         click("Submit for review"),
     ]);
     assert.equal(commands.at(-1).Manifest.Operation, "submit");
+    state.state.Releases.old = {
+        ID: "old",
+        System: "assets",
+        Service: "inventory",
+        Tool: "lookup",
+        Status: "quarantined",
+        remote: "registry",
+        Operation: "list",
+    };
+    state.state.Active["inventory/lookup"] = "old";
+    state.reviews = {
+        old: {
+            analysis: {
+                reason: "contractChanged",
+                risk: "breaking",
+                base: "old",
+                at: new Date().toISOString(),
+                total: 1,
+                impact: {
+                    active: true,
+                    canary: 2,
+                    instances: 3,
+                    accounts: 1,
+                    grants: 4,
+                    pending: 2,
+                    openCalls: 5,
+                },
+                changes: [
+                    {
+                        path: "/outputs/label",
+                        kind: "removed",
+                        risk: "breaking",
+                        before: "string",
+                    },
+                ],
+            },
+        },
+    };
+    await page.reload();
+    await click("Releases");
+    await page.getByText("Contract impact · Potentially breaking").waitFor();
+    await page.getByText("Open calls at isolation 5").waitFor();
+    await page.getByText("Field changes · 1 / 1").click();
+    await page.getByText("/outputs/label", { exact: true }).waitFor();
     state.actor = { ID: "operator", Role: "operator" };
     await page.reload();
     page.on("dialog", (d) => d.accept());

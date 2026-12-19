@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t, toggleLanguage, english } from "./i18n";
+import ContractImpact from "./ContractImpact.vue";
 import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
@@ -109,7 +110,7 @@ function stageAccount() {
 }
 interface Snapshot {
   documents?: Index<string>;
-  reviews: Index<unknown>;
+  reviews: Index<{ analysis?: import("./ContractImpact.vue").Analysis }>;
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
   actor: { Role: string; ID: string };
   metrics: Index<number>;
@@ -527,7 +528,10 @@ async function logout() {
   location.reload();
 }
 function active(r: Release) {
-  return s.value?.Active[r.Service + "/" + r.Tool] === r.ID;
+  return (
+    r.Status === "approved" &&
+    s.value?.Active[r.Service + "/" + r.Tool] === r.ID
+  );
 }
 function copy(r: Release) {
   run(async () => {
@@ -1017,6 +1021,7 @@ onMounted(() => {
           >
             {{ t("核对上游契约") }} · {{ r.source }}
           </button>
+          <ContractImpact :report="data.reviews?.[r.ID]?.analysis" />
           <details>
             <summary>{{ t("审核契约、目标和版本差异") }}</summary>
             <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
