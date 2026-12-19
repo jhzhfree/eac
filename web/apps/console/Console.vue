@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t, toggleLanguage, english } from "./i18n";
 import ContractImpact, { type Analysis } from "./ContractImpact.vue";
+import Silences from "./Silences.vue";
 import Notices from "./Notices.vue";
 import Standard from "./Standard.vue";
 import { computed, ref, onMounted, watch } from "vue";
@@ -111,6 +112,7 @@ function stageAccount() {
   });
 }
 interface Snapshot {
+  silenceManager?: boolean;
   leaseMonitor?: boolean;
   documents?: Index<string>;
   reviews: Index<{ analysis?: import("./ContractImpact.vue").Analysis }>;
@@ -685,6 +687,12 @@ onMounted(() => {
         ><button @click="run(load)">{{ t("刷新") }}</button
         ><button @click="logout">{{ t("退出") }}</button>
       </header>
+      <Silences
+        v-if="data.silenceManager"
+        :key="data.actor.ID + data.actor.Role"
+        :role="data.actor.Role"
+        :api="request"
+      />
       <Notices
         :key="data.actor.ID + data.actor.Role"
         :role="data.actor.Role"

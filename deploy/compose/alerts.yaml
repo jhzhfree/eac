@@ -1,4 +1,7 @@
 services:
+  eac:
+    environment:
+      EAC_ALERTMANAGER_URL: http://alertmanager:9093
   prometheus:
     volumes:
       - ../monitoring/targets:/etc/eac-alerts:ro

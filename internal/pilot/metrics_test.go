@@ -60,6 +60,26 @@ func TestPrometheusLive(t *testing.T) {
 	if _, e := a.DB.Exec(t.Context(), `INSERT INTO eac_lease_health(scope,zone,checked,failures,inventory_enabled) VALUES('example','local',now(),3,true)`); e != nil {
 		t.Fatal(e)
 	}
+	a.Backend = &Backend{Environment: "test"}
+	if a.RegisterAlertmanager("http://alertmanager:9093", "", "") != nil {
+		t.Fatal("config")
+	}
+	operator := Actor{"ops", "operator"}
+	post := func(body string) (M, error) {
+		return a.silences(httptest.NewRequest("POST", "/", strings.NewReader(body)).WithContext(t.Context()), operator)
+	}
+	created, err := post(`{"alert":"EACDeliveryBlocked","minutes":5,"reason":"maintenance"}`)
+	if err != nil {
+		t.Fatal("create", err)
+	}
+	list, err := a.silences(httptest.NewRequest("GET", "/", nil), Actor{"audit", "auditor"})
+	if err != nil || len(list["items"].([]M)) != 1 {
+		t.Fatal("list", err, list)
+	}
+	if _, err = post(`{"id":"` + created["id"].(string) + `","reason":"done"}`); err != nil {
+		t.Fatal("expire", err)
+	}
+	t.Log("silence created, listed and expired")
 	listener, e := net.Listen("tcp", ":8080")
 	if e != nil {
 		t.Fatal(e)
@@ -85,6 +105,28 @@ func TestPrometheusLive(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("POST /slack", func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Attachments []struct {
+				Text string `json:"text"`
+			} `json:"attachments"`
+		}
+		if json.NewDecoder(r.Body).Decode(&payload) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		if len(payload.Attachments) != 1 {
+			w.WriteHeader(400)
+			return
+		}
+		if status, alert, ok := strings.Cut(payload.Attachments[0].Text, " "); ok && alert == "EACLeaseUnhealthy" {
+			select {
+			case events <- "slack-" + status:
+			default:
+			}
+		}
+		w.Write([]byte("ok"))
+	})
 	srv := http.Server{Handler: mux, ReadHeaderTimeout: time.Second * 3}
 	defer srv.Close()
 	go func() { _ = srv.Serve(listener) }()
@@ -102,17 +144,19 @@ func TestPrometheusLive(t *testing.T) {
 		resp.Body.Close()
 		if e == nil && len(body.Data.Result) == 1 {
 			for _, want := range []string{"firing", "resolved"} {
-				deadline := time.After(100 * time.Second)
+				seen := map[string]bool{}
+				deadline := time.After(105 * time.Second)
 			wait:
 				for {
 					select {
 					case got := <-events:
-						if got == want {
+						seen[got] = true
+						if seen[want] && seen["slack-"+want] {
 							t.Log("alertmanager", got)
 							break wait
 						}
 					case <-deadline:
-						t.Fatal("missing", want)
+						t.Fatal("missing", want, seen)
 					}
 				}
 				if want == "firing" {

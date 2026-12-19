@@ -1,0 +1,4 @@
+services:
+  alertmanager:
+    volumes:
+      - ../monitoring/alertmanager-multi.yml:/etc/alertmanager/alertmanager.yml:ro

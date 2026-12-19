@@ -82,6 +82,7 @@ type Command struct {
 }
 type App struct {
 	MetricsTokenFile                                string
+	manager                                         *alertClient
 	channels                                        map[string]*deliveryChannel
 	documents                                       map[string]*documentSource
 	bao                                             *baoClient

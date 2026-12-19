@@ -75,6 +75,11 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	if endpoint := os.Getenv("EAC_ALERTMANAGER_URL"); endpoint != "" {
+		if a.RegisterAlertmanager(endpoint, os.Getenv("EAC_ALERTMANAGER_NETWORK"), os.Getenv("EAC_ALERTMANAGER_TOKEN_FILE")) != nil {
+			log.Fatal("invalid alertmanager")
+		}
+	}
 	a.MetricsTokenFile = os.Getenv("EAC_METRICS_TOKEN_FILE")
 	if raw := os.Getenv("EAC_NOTICE_CHANNELS"); raw != "" && a.RegisterChannels(raw) != nil {
 		log.Fatal("invalid notification channels")

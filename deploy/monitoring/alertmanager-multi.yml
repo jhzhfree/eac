@@ -1,0 +1,29 @@
+route:
+  receiver: eac-ops
+  group_by: [alertname, job, severity]
+  group_wait: 15s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - receiver: eac-ops
+      continue: true
+    - receiver: eac-slack
+      matchers:
+        - severity="critical"
+receivers:
+  - name: eac-ops
+    webhook_configs:
+      - url_file: /run/eac/alerts/url
+        send_resolved: true
+        max_alerts: 50
+        http_config:
+          follow_redirects: false
+          authorization:
+            credentials_file: /run/eac/alerts/token
+  - name: eac-slack
+    slack_configs:
+      - api_url_file: /run/eac/alerts/slack-url
+        send_resolved: true
+        text: '{{ .Status }} {{ .GroupLabels.alertname }}'
+        http_config:
+          follow_redirects: false

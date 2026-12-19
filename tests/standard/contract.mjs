@@ -31,6 +31,7 @@ try {
         viewport: { width: 390, height: 844 },
     });
     page.setDefaultTimeout(5000);
+    let silenced = false;
     let retried = false;
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -40,6 +41,28 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/silences")) {
+                if (req.method() === "POST") {
+                    const change = req.postDataJSON();
+                    assert.equal(change.reason, "fixed");
+                    silenced = !change.id;
+                    if (silenced) assert.equal(change.minutes, 30);
+                }
+                return route.fulfill({
+                    json: {
+                        items: silenced
+                            ? [
+                                  {
+                                      id: "case",
+                                      alert: "EACLeaseUnhealthy",
+                                      endsAt: new Date().toISOString(),
+                                      reason: "fixed",
+                                  },
+                              ]
+                            : [],
+                    },
+                });
+            }
             if (path.endsWith("/review-impact")) {
                 const q = req.postDataJSON();
                 assert.deepEqual(q.targets, {
@@ -340,14 +363,23 @@ try {
     await page.getByText("Field changes · 1 / 1").click();
     await page.getByText("/outputs/label", { exact: true }).waitFor();
     state.actor = { ID: "operator", Role: "operator" };
+    state.silenceManager = true;
     state.leaseMonitor = true;
     await page.reload();
     await page.getByText("Lease reconciliation · local / west").waitFor();
+    state.silenceManager = false;
     state.leaseMonitor = false;
     page.on("dialog", (d) =>
         d.accept(d.type() === "prompt" ? "fixed" : undefined),
     );
     await page.getByText("Contract notifications · Unread 1").click();
+    await page.getByText("Alert silences").click();
+    await click("Create silence");
+    await click("Expire silence");
+    await page
+        .getByRole("button", { name: "Expire silence" })
+        .waitFor({ state: "detached" });
+    assert.equal(silenced, false);
     await click("Redeliver");
     await page.getByText("Redelivery queued").waitFor();
     assert.ok(retried);
