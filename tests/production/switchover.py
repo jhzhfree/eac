@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import time
 
+from automatic import crash_and_fence, witness
 from lab import Lab, POSTGRES, RUNNER, require
 
 
@@ -15,17 +16,27 @@ def fence(lab: Lab, role: str = "db"):
     require(state == "exited 0 0 no", "unconfirmed primary fence")
 
 
-def handover(lab: Lab, lsn: str):
-    fence(lab)
+def handover(lab: Lab, lsn: str, automatic: bool = False):
+    if automatic:
+        crash_and_fence(lab, "db")
+    else:
+        fence(lab)
+    expected = "ready" if automatic else "NOT ready"
     check = f"""SELECT pg_is_in_recovery() AND pg_last_wal_replay_lsn()>='{lsn}'::pg_lsn
-        AND NOT ready AND schema_version=1 FROM eac_guard WHERE id=1;"""
+        AND {expected} AND schema_version=1 FROM eac_guard WHERE id=1;"""
     require(lab.sql("standby", check) == "t", "missing replay or open gate")
     require(lab.sql("standby", "SELECT pg_promote(true,30)") == "t", "promotion failed")
+    if automatic:
+        # This network has no app consumers. Close before the first external validation.
+        lab.sql("standby", "UPDATE eac_guard SET ready=false WHERE id=1")
 
 
-def drill(remote: bool):
-    with Lab(["db", "standby"], remote) as lab:
+def drill(remote: bool, automatic: bool = False):
+    roles = ["db", "standby"]
+    with Lab(roles + (["witness"] if automatic else []), remote) as lab:
         lab.network()
+        if automatic:
+            witness(lab)
         lab.database("-c", "wal_level=replica", "-c", "max_wal_senders=4")
         lab.hosts["migrate"] = lab.hosts["db"]
         lab.start("migrate", RUNNER, "/eac", "migrate", copies=[(".pilot/eac4", "/eac")],
@@ -53,17 +64,18 @@ def drill(remote: bool):
         else:
             raise RuntimeError("no synchronous standby")
         start = time.monotonic()
-        # Seal the gate, a revocation and a settled receipt in one commit.
-        lab.sql("db", """SET statement_timeout='10s'; SET synchronous_commit='remote_apply';
+        # Unplanned failure leaves the original gate open at the time of the crash.
+        gate = "true" if automatic else "false"
+        lab.sql("db", f"""SET statement_timeout='10s'; SET synchronous_commit='remote_apply';
             BEGIN;
-            UPDATE eac_guard SET ready=false;
-            UPDATE control SET data=jsonb_set(data,'{Blocked,device/agent}','true');
+            UPDATE eac_guard SET ready={gate};
+            UPDATE control SET data=jsonb_set(data,'{{Blocked,device/agent}}','true');
             INSERT INTO calls(id,instance,tool,request_key,status,receipt)
                 VALUES('req','agent','desk','once','SUCCESS',42);
             INSERT INTO events(actor,action,target) VALUES('operator','revoke','agent');
             COMMIT;""")
         lsn = lab.sql("db", "SELECT pg_current_wal_flush_lsn()")
-        handover(lab, lsn)
+        handover(lab, lsn, automatic)
         evidence = lab.sql("standby", """SELECT NOT pg_is_in_recovery() AND NOT ready
             AND (SELECT data->'Blocked'->>'device/agent' FROM control)='true'
             AND (SELECT count(*) FROM events WHERE action='revoke' AND target='agent')=1
@@ -78,10 +90,12 @@ def drill(remote: bool):
             FROM eac_guard WHERE id=1;""")
         require(result == "t", "epoch or duplicate receipt mismatch")
         print(f"PASS fenced promotion, replay >= {lsn}, revoked, receipt unique, "
-              f"epoch rotated, gate interval={time.monotonic()-start:.2f}s")
+              f"epoch rotated, automatic={automatic} interval={time.monotonic()-start:.2f}s")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--remote", action="store_true")
-    drill(parser.parse_args().remote)
+    parser.add_argument("--automatic", action="store_true")
+    args = parser.parse_args()
+    drill(args.remote, args.automatic)

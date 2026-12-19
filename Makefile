@@ -130,3 +130,10 @@ dual-recovery-test:
 .PHONY: cache-switch-test cache-switch-hosts
 cache-switch-test cache-switch-hosts:
 	python3 -B tests/production/cache_switch.py $(if $(filter cache-switch-hosts,$@),--remote)
+
+.PHONY: auto-failover-test auto-failover-hosts
+auto-failover-test auto-failover-hosts:
+	mkdir -p .pilot
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
+	python3 -B tests/production/switchover.py --automatic $(if $(filter auto-failover-hosts,$@),--remote)
+	python3 -B tests/production/cache_switch.py --automatic $(if $(filter auto-failover-hosts,$@),--remote)

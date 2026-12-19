@@ -82,10 +82,14 @@ class Lab(ExitStack):
                                 "--network", self.name, "--network-alias", role,
                                 *args, *options, image, *cmd, env=env)
         self.ids[role] = container
-        self.callback(self.docker, role, "rm", "-fv", container)
+        self.callback(self.cleanup_node, role, container)
         for src, dest in copies:
             self.docker(role, "cp", str(src), container + ":" + dest)
         self.docker(role, "start", container)
+
+    def cleanup_node(self, role, container):
+        if self.ids.get(role) == container:
+            self.docker(role, "rm", "-fv", container)
 
     def sql(self, role, query):
         return self.docker(role, "exec", "-i", self.ids[role], "psql", "-XqAt", "-U",
