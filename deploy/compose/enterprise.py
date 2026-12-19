@@ -20,6 +20,7 @@ def provision() -> None:
                ACCOUNTS=json.dumps({"teamA": {"project": "support", "write": True},
                                     "teamB": {"project": "support", "write": False}}))
     env["EAC_BAO"] = os.getenv("WORKER_BAO", "")
+    env["MCP_SOURCES"] = os.getenv("WORKER_MCP_SOURCES", "")
     env["REST_CONNECTORS"] = os.getenv("WORKER_REST_CONNECTORS", "")
     env["REST_SECRETS"] = os.getenv("WORKER_REST_SECRETS", "")
     profile = subprocess.check_output([".pilot/worker", "profile"], env=env, text=True).strip()
