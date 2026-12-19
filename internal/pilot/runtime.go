@@ -209,7 +209,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 			return denied
 		}
 		if r.MCP != nil {
-			rows, err := f.readRecords(ctx, who, in.args)
+			rows, err := f.routeRecords(ctx, s.Systems[r.System], r, who, out.ID, in.args, check)
 			track(err)
 			if err == denied {
 				return a.quarantine(ctx, r)

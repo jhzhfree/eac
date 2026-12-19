@@ -15,6 +15,10 @@ import (
 )
 
 func TestBusinessMCP(t *testing.T) {
+	t.Run("local", func(t *testing.T) { businessMCP(t, false) })
+	t.Run("worker", func(t *testing.T) { businessMCP(t, true) })
+}
+func businessMCP(t *testing.T, remote bool) {
 	db := isolatedDB(t)
 	ctx := t.Context()
 	cache := os.Getenv("EAC_TEST_REDIS")
@@ -85,6 +89,17 @@ func TestBusinessMCP(t *testing.T) {
 	f := a.sources["stock"]
 	f.Origin = upstream.URL
 	f.client = upstream.Client()
+	region := "local"
+	if remote {
+		region = "branch"
+		f.Zone = region
+		worker := &App{Backend: &Backend{Zone: region, Environment: "test"}, sources: a.sources}
+		public := *f
+		public.Token, public.client, public.gateway = "", nil, &a
+		a.sources = map[string]*Source{"stock": &public}
+		f = &public
+		startWorker(t, &a, worker)
+	}
 	obs, e := f.inspect(ctx)
 	if e != nil {
 		t.Fatal("inspect", e)
@@ -96,7 +111,7 @@ func TestBusinessMCP(t *testing.T) {
 	d := Device{Credential: iam.Credential{PublicKey: "enrolled"}}
 	key := d.Credential.Rotate(time.Now())
 	s.Devices["agent"] = d
-	s.Systems["assets"] = System{Code: "assets", Zone: "local", Environment: "test"}
+	s.Systems["assets"] = System{Code: "assets", Zone: region, Environment: "test"}
 	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
 		t.Fatal(e)
 	}

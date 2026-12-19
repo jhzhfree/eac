@@ -17,6 +17,7 @@ services:
     environment:
       WORKER_DIR: /worker-tls
       GATEWAY: https://eac:8443
+      MCP_SOURCES: ${WORKER_MCP_SOURCES:-}
       REST_CONNECTORS: ${WORKER_REST_CONNECTORS:-}
       REST_SECRETS: ${WORKER_REST_SECRETS:-}
       TENANT: pilot

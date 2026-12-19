@@ -17,11 +17,14 @@ import (
 func main() {
 	b := &pilot.Backend{Endpoint: os.Getenv("BACKEND"), Environment: os.Getenv("ENVIRONMENT"), Zone: os.Getenv("ZONE"), Network: os.Getenv("NETWORK"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
 	a := pilot.App{CredentialDir: os.Getenv("REST_CREDENTIAL_DIR"), Backend: b}
-	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "") && (b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0) {
+	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "" && os.Getenv("MCP_SOURCES") == "") && (b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0) {
 		log.Fatal("invalid worker profile")
 	}
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid worker REST configuration")
+	}
+	if raw := os.Getenv("MCP_SOURCES"); raw != "" && a.RegisterSources(raw) != nil {
+		log.Fatal("invalid worker MCP configuration")
 	}
 	if raw := os.Getenv("EAC_BAO"); raw != "" && a.RegisterBao(raw) != nil {
 		log.Fatal("invalid OpenBao configuration")

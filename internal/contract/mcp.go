@@ -35,7 +35,8 @@ func (p MCPProjection) Valid() bool {
 	return true
 }
 
-func (p MCPProjection) OutputSchema() object { return p.spec().OutputSchema() }
+func (p MCPProjection) ValidRecords(rows []object) bool { return p.spec().ValidRecords(rows) }
+func (p MCPProjection) OutputSchema() object            { return p.spec().OutputSchema() }
 func (p MCPProjection) ProjectRows(raw any, who, project string) ([]object, error) {
 	rows, _, err := p.spec().Project(raw, who, project, "", ScopeFields{Subject: p.Subject, Project: p.Project})
 	return rows, err

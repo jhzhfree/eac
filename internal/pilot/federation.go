@@ -12,10 +12,13 @@ import (
 
 // Source allows one stateless MCP read tool per deployment-owned alias.
 type Source struct {
+	Zone                                                                 string
 	System, Project, Path                                                string
 	Projection                                                           *contract.MCPProjection
 	Origin, Network, Service, Tool, Account, Token, AuthorizationVersion string
 	client                                                               *http.Client
+	gateway                                                              *App
+	alias                                                                string
 }
 
 // RegisterSources binds independent credentials to fixed HTTPS destinations.
@@ -25,7 +28,19 @@ func (a *App) RegisterSources(raw string) error {
 		return invalid
 	}
 	for alias, f := range sources {
-		if f == nil || !valid(alias, f.Service, f.Tool, f.AuthorizationVersion) || !validSecret(f.Token) || !valid(f.Account) {
+		if f == nil || !valid(alias, f.Service, f.Tool, f.AuthorizationVersion) || !valid(f.Account) {
+			return invalid
+		}
+		f.alias = alias
+		if f.Zone != "" {
+			if !valid(f.Zone) || f.Projection == nil || a.Backend == nil {
+				return invalid
+			}
+			if f.Zone != a.Backend.Zone {
+				f.gateway = a
+			}
+		}
+		if f.gateway == nil && !validSecret(f.Token) || f.gateway != nil && f.Token != "" {
 			return invalid
 		}
 		if f.Projection != nil {
@@ -42,7 +57,9 @@ func (a *App) RegisterSources(raw string) error {
 		if b.Init() != nil {
 			return invalid
 		}
-		f.client = b.client
+		if f.gateway == nil {
+			f.client = b.client
+		}
 	}
 	a.sources = sources
 	return nil
@@ -52,6 +69,9 @@ func (f *Source) rpc(ctx context.Context, method string, params M, result any) e
 	return f.invoke(ctx, method, params, result, "", "")
 }
 func (f *Source) invoke(ctx context.Context, method string, params M, result any, who, project string) error {
+	if f.gateway != nil || f.client == nil {
+		return denied
+	}
 	msg, _ := json.Marshal(M{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	path := f.Path
 	if path == "" {
@@ -93,7 +113,7 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 	return nil
 }
 
-func (f *Source) inspect(ctx context.Context) (M, error) {
+func (f *Source) discover(ctx context.Context) (M, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	tools, e := f.listTools(ctx)
@@ -119,7 +139,20 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 	if tool == nil {
 		return nil, denied
 	}
-	obs := M{"pin": digest([]any{f.binding(), tool}), "description": tool["description"], "tool": f.Tool, "origin": f.Origin, "service": f.Service, "account": f.Account, "authorizationVersion": f.AuthorizationVersion, "inputSchema": tool["inputSchema"]}
+	return M{"pin": digest([]any{f.binding(), tool}), "description": tool["description"], "inputSchema": tool["inputSchema"]}, nil
+}
+func (f *Source) inspect(ctx context.Context) (M, error) {
+	var tool M
+	var err error
+	if f.gateway != nil {
+		tool, err = f.inspectRemote(ctx)
+	} else {
+		tool, err = f.discover(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	obs := M{"pin": tool["pin"], "description": tool["description"], "tool": f.Tool, "origin": f.Origin, "service": f.Service, "account": f.Account, "authorizationVersion": f.AuthorizationVersion, "inputSchema": tool["inputSchema"]}
 	if f.Projection != nil {
 		shape, e := contract.MCPInput(tool["inputSchema"])
 		if e != nil {
@@ -128,6 +161,7 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 		obs["mcp"] = shape
 		obs["inputSchema"] = shape.MCPSchema()
 		obs["outputSchema"] = f.Projection.OutputSchema()
+		obs["zone"] = f.Zone
 		obs["path"] = f.Path
 		obs["system"] = f.System
 		obs["projection"] = f.Projection
@@ -144,7 +178,17 @@ func (f *Source) binding() string {
 func (a *App) revision(m Manifest, x System) string {
 	if m.MCP != nil {
 		f := a.sources[m.Source]
-		if f == nil || f.Projection == nil || f.System != m.System || x.Zone != a.Backend.Zone || x.Environment != a.Backend.Environment || m.Operation != "list" || m.Contract != nil || m.Remote != "" || len(m.Pin) != 64 {
+		if f == nil || f.Projection == nil || f.System != m.System || x.Environment != a.Backend.Environment || m.Operation != "list" || m.Contract != nil || m.Remote != "" || len(m.Pin) != 64 {
+			return ""
+		}
+		if f.gateway != nil {
+			b, ok := a.Hub.Route(f.Zone)
+			if !ok || x.Zone != f.Zone || b.Environment != x.Environment {
+				return ""
+			}
+			return digest([]any{m, x, f.routeHash(), b})
+		}
+		if x.Zone != a.Backend.Zone {
 			return ""
 		}
 		return digest([]any{m, x, f.binding()})

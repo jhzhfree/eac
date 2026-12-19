@@ -11,6 +11,9 @@ import (
 // WorkerProfile pins the connector and allowed account mappings without any bearer secrets.
 func (a *App) WorkerProfile() string {
 	profiles := M{}
+	for alias, f := range a.sources {
+		profiles["/mcp/"+alias] = f.binding()
+	}
 	for name, x := range a.Accounts {
 		profiles[name] = M{"project": x.Project, "write": x.Write}
 	}

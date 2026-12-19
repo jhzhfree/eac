@@ -108,6 +108,9 @@ func (a *App) remoteREST(ctx context.Context, payload restTask, p *restProfile, 
 
 // ExecuteWorker runs a claimed lease only after checking local bindings.
 func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, error) {
+	if t.Operation == "mcp.inspect" || t.Operation == "mcp.invoke" {
+		return a.executeMCP(ctx, t)
+	}
 	if len(t.Payload) == 0 {
 		items, e := a.ExecuteTask(ctx, t)
 		return zone.Result{Items: items}, e

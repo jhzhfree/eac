@@ -49,6 +49,8 @@ type signed struct {
 
 // Result carries one bounded, projected business response.
 type Result struct {
+	MCP               json.RawMessage  `json:"mcp,omitempty"`
+	Isolated          bool             `json:"isolated,omitempty"`
 	Items             []ticket.Item    `json:"items,omitempty"`
 	Records           []map[string]any `json:"records,omitempty"`
 	CredentialVersion int              `json:"credentialVersion,omitempty"`
