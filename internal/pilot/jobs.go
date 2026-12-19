@@ -13,7 +13,7 @@ import (
 )
 
 // StandardSchema adds job state to the existing single-enterprise ledger.
-const StandardSchema = brokerSchema + `CREATE TABLE IF NOT EXISTS eac_notice(
+const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS eac_notice(
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),created timestamptz NOT NULL DEFAULT clock_timestamp(),
  system text NOT NULL,kind text NOT NULL,tool text NOT NULL,previous text NOT NULL,revision text NOT NULL,
  risk text NOT NULL,audience jsonb NOT NULL);

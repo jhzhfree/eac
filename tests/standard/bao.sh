@@ -80,3 +80,20 @@ test "$(count_roles)" = 1
 run_fixture inventory
 test "$(count_roles)" = 0
 echo "PASS: unjournaled lease reconciled from dedicated role inventory"
+
+# No writable fixture volume is shared by these two clients.
+run_database_fixture() {
+    docker run --rm --network "$net" -v "$dir:/fixture:ro" -e EAC_TEST_BAO_PHASE="$1" -e SSL_CERT_FILE=/fixture/ca \
+        -e EAC_TEST_DATABASE="postgres://postgres:$pass@database/postgres?sslmode=disable" \
+        -e EAC_TEST_BAO_HOST="$(docker inspect -f '{{.Config.Hostname}}' "$bao")" \
+        -e EAC_TEST_BAO_CIDR="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$net")" \
+        --entrypoint /fixture/test postgres:17-alpine -test.run '^TestBaoLive$' -test.v
+}
+status=0
+run_database_fixture dbcrash || status=$?
+test "$status" = 42
+test "$(count_roles)" = 1
+docker exec "$pg" psql -U postgres -v ON_ERROR_STOP=1 -c 'UPDATE eac_lease SET due=clock_timestamp()'
+run_database_fixture dbrecover
+test "$(count_roles)" = 0
+echo "PASS: database-backed takeover without a shared queue volume"

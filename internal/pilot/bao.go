@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/contract"
+	"github.com/jhzhfree/eac/internal/iam"
 )
 
 // Only the execution zone has a service token. Dynamic roles are explicitly
@@ -30,13 +32,14 @@ type baoConfig struct {
 	Roles                               map[string]leaseRole
 }
 type baoClient struct {
-	group   *leaseGroup
-	queue   *leaseQueue
-	cfg     baoConfig
-	backend *Backend
-	mu      sync.Mutex
-	pending map[string]time.Time
-	slots   chan struct{}
+	database *dbQueue
+	group    *leaseGroup
+	queue    *leaseQueue
+	cfg      baoConfig
+	backend  *Backend
+	mu       sync.Mutex
+	pending  map[string]time.Time
+	slots    chan struct{}
 }
 
 var baoVersion = regexp.MustCompile("^bao:[1-9][0-9]{0,8}$")
@@ -182,13 +185,23 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	binding := p.binding
 	role := strings.TrimPrefix(binding.Version, "lease:")
 	r, ok := b.cfg.Roles[role]
-	if b.queue == nil || !b.queue.attached() || !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
+	if b.database == nil && (b.queue == nil || !b.queue.attached()) || !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
 		return nil, denied
 	}
 	select {
 	case b.slots <- struct{}{}:
 	default:
 		return nil, unavailable
+	}
+	var tx pgx.Tx
+	if b.database != nil {
+		var err error
+		tx, err = b.database.begin(ctx, true)
+		if err != nil {
+			<-b.slots
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
 	}
 	if b.group != nil {
 		lock, e := b.group.lock(ctx, false)
@@ -210,6 +223,34 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	}
 	member := *p
 	member.secret, _ = result.Data[r.Field].(string)
+	if tx != nil {
+		owner := iam.ID()
+		saved, e := b.database.insert(ctx, tx, result.ID, owner)
+		if e != nil || !saved || tx.Commit(ctx) != nil {
+			tx.Rollback(ctx)
+			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if (e != nil || saved) && !b.revoke(c, result.ID) {
+				log.Print("credential.queue.writeFailed")
+			}
+			<-b.slots
+			return nil, unavailable
+		}
+		member.release = sync.OnceFunc(func() {
+			defer func() { <-b.slots }()
+			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+			defer cancel()
+			confirmed := b.revoke(c, result.ID)
+			if b.database.finish(c, digest(result.ID), owner, confirmed) != nil || !confirmed {
+				log.Print("credential.revoke.pending")
+			}
+		})
+		if result.Duration < 30 || result.Duration > 86400 || !validSecret(member.secret) || len(member.secret) > 8192 {
+			member.release()
+			return nil, denied
+		}
+		return &member, nil
+	}
 	expiry := time.Now().Add(time.Duration(min(max(result.Duration, 30), 86400)) * time.Second)
 	member.release = sync.OnceFunc(func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

@@ -84,6 +84,11 @@ func (g *leaseGroup) members() ([]string, error) {
 
 func (a *App) sweepLeases(ctx context.Context) {
 	b := a.bao
+	if b.database != nil {
+		b.drainDB(ctx)
+		b.reconcile(ctx)
+		return
+	}
 	b.retry(ctx)
 	g := b.group
 	if g == nil || ctx.Err() != nil {

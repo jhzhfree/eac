@@ -82,6 +82,9 @@ func (b *baoClient) compensate(ctx context.Context, prefix string, keys []string
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if b.database != nil {
+		return b.database.compensate(bounded, prefix, keys)
+	}
 	lock, e := b.group.lock(bounded, true)
 	if e != nil {
 		return 0, e

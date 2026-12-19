@@ -1,0 +1,8 @@
+services:
+  eac:
+    environment:
+      EAC_BAO: ${EAC_BAO:?set OpenBao configuration}
+      EAC_LEASE_MODE: postgres
+      EAC_LEASE_KEY_FILE: /run/eac/bao/queue.key
+    volumes:
+      - ${EAC_BAO_DIR:?set local token directory}:/run/eac/bao:ro

@@ -3,6 +3,7 @@ package pilot
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
 	"net/http"
 	"net/http/httptest"
@@ -172,7 +173,30 @@ func TestBaoLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	phase := os.Getenv("EAC_TEST_BAO_PHASE")
-	if phase == "" {
+	if phase == "dbcrash" || phase == "dbrecover" {
+		db, err := pgxpool.New(t.Context(), os.Getenv("EAC_TEST_DATABASE"))
+		if err != nil {
+			t.Fatal("fixture database")
+		}
+		defer db.Close()
+		if _, err = db.Exec(t.Context(), leaseSchema); err != nil {
+			t.Fatal(err)
+		}
+		a.DB = db
+		t.Setenv("EAC_LEASE_MODE", "postgres")
+		t.Setenv("EAC_LEASE_KEY_FILE", "/fixture/queue.key")
+		if _, err := a.ConfigureLeaseQueue(); err != nil {
+			t.Fatal(err)
+		}
+		if phase == "dbrecover" {
+			a.sweepLeases(t.Context())
+			var n int
+			if db.QueryRow(t.Context(), "SELECT count(*) FROM eac_lease").Scan(&n) != nil || n != 0 {
+				t.Fatal("database takeover")
+			}
+			return
+		}
+	} else if phase == "" {
 		openTestQueue(t, &a)
 	} else {
 		replica := "first"
@@ -231,7 +255,7 @@ func TestBaoLive(t *testing.T) {
 		if e != nil || len(member.secret) != 40 {
 			t.Fatal("issue", e)
 		}
-		if phase == "crash" {
+		if phase == "crash" || phase == "dbcrash" {
 			os.Exit(42)
 		}
 		member.finish()

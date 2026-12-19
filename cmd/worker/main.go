@@ -30,9 +30,11 @@ func main() {
 		fmt.Println(a.WorkerProfile())
 		return
 	}
-	if a.OpenReplicaQueue(os.Getenv("EAC_LEASE_DIR"), os.Getenv("EAC_LEASE_KEY_FILE"), os.Getenv("EAC_LEASE_REPLICA")) != nil {
+	closeQueue, queueErr := a.ConfigureLeaseQueue()
+	if queueErr != nil {
 		log.Fatal("lease queue unavailable")
 	}
+	defer closeQueue()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan struct{})
