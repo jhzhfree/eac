@@ -141,3 +141,33 @@ func (s *State) revokeSuccessors(id string) {
 		todo = append(todo, children[child]...)
 	}
 }
+
+// A batch is pinned to one target revision. Evaluate on a copy so conflicts
+// between selected grants are detected before any approval is published.
+func (a *App) batch(s *State, u Actor, c Command, now time.Time) (M, error) {
+	if len(c.IDs) == 0 || len(c.IDs) > 50 || s.Releases[c.ID].Contract == nil {
+		return nil, invalid
+	}
+	copyState := *s
+	copyState.Grants = maps.Clone(s.Grants)
+	action := "reapprove"
+	if c.Action == "batchRefuse" {
+		action = "refuse"
+	}
+	seen := map[string]bool{}
+	for _, id := range c.IDs {
+		if id == "" || seen[id] {
+			return nil, invalid
+		}
+		seen[id] = true
+		g := s.Grants[id]
+		if g.ReviewOf == "" || g.Status != "pending" || g.Release != c.ID {
+			return nil, denied
+		}
+		if _, e := a.apply(&copyState, u, Command{ID: id, Action: action, Reason: c.Reason, Grant: Grant{Release: c.ID}}, now); e != nil {
+			return nil, e
+		}
+	}
+	s.Grants = copyState.Grants
+	return M{"id": c.ID, "count": len(c.IDs)}, nil
+}

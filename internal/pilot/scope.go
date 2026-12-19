@@ -25,7 +25,7 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 		return c.System.Code == scope
 	case "candidate":
 		return c.Manifest.System == scope
-	case "approve", "reject", "activate", "canary":
+	case "approve", "reject", "activate", "canary", "batchReapprove", "batchRefuse":
 		return s.Releases[c.ID].System == scope
 	case "delegate", "subscribe":
 		return s.Releases[c.Grant.Release].System == scope

@@ -39,6 +39,22 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/lease-health"))
+                return route.fulfill({
+                    json: [
+                        {
+                            scope: "west",
+                            zone: "local",
+                            inventoryEnabled: true,
+                            stale: false,
+                            compensated: 7,
+                            overdue: 1,
+                            outstanding: 4,
+                            oldestSeconds: 31,
+                            consecutiveFailures: 0,
+                        },
+                    ],
+                });
             if (path.endsWith("/notifications")) {
                 if (req.method() === "POST") {
                     assert.equal(req.postDataJSON().id, "notice");
@@ -245,7 +261,10 @@ try {
     await page.getByText("Field changes · 1 / 1").click();
     await page.getByText("/outputs/label", { exact: true }).waitFor();
     state.actor = { ID: "operator", Role: "operator" };
+    state.leaseMonitor = true;
     await page.reload();
+    await page.getByText("Lease reconciliation · local / west").waitFor();
+    state.leaseMonitor = false;
     page.on("dialog", (d) => d.accept());
     await Promise.all([
         page.waitForResponse("**/admin/v1/commands"),
@@ -317,6 +336,21 @@ try {
     assert.equal(commands.at(-1).Action, "reapprove");
     assert.equal(commands.at(-1).ID, "followup");
     assert.equal(commands.at(-1).Grant.Release, "new");
+    state.state.Grants.second = {
+        ...state.state.Grants.followup,
+        Instance: "branch",
+    };
+    await page.reload();
+    await click("Subscriptions");
+    await page.getByLabel("Select reapproval · agent").check();
+    await page.getByLabel("Select reapproval · branch").check();
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Approve selection"),
+    ]);
+    assert.equal(commands.at(-1).Action, "batchReapprove");
+    assert.equal(commands.at(-1).ID, "new");
+    assert.deepEqual(commands.at(-1).ids, ["followup", "second"]);
     assert.deepEqual(errors, []);
     console.log("PASS: mobile authoring and operation selection");
 } finally {

@@ -339,7 +339,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		write(w, 200, M{"documents": documents, "rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+		write(w, 200, M{"leaseMonitor": (u.Role == "operator" || u.Role == "auditor") && a.scope(u) == "", "documents": documents, "rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
 		if u.Role != "reviewer" || a.scope(u) != "" {
 			reject(denied)

@@ -104,6 +104,25 @@ func (a *App) validate(ctx context.Context, u Actor, id string, data json.RawMes
 	return M{"mode": "mock", "schema": "passed", "example": []ticket.Item{sample}}, nil
 }
 func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
+	if c.Action == "batchReapprove" {
+		if u.Role != "reviewer" {
+			return denied
+		}
+		s, e := a.state(ctx)
+		if e != nil {
+			return unavailable
+		}
+		if c.Version != s.Version {
+			return conflict
+		}
+		if _, e = a.apply(&s, u, c, time.Now()); e != nil {
+			return e
+		}
+		if r := s.Releases[c.ID]; r.Remote != "" {
+			return a.verifyDocument(ctx, r)
+		}
+		return nil
+	}
 	if c.Action == "reapprove" {
 		if u.Role != "reviewer" {
 			return denied

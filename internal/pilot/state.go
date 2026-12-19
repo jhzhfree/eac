@@ -66,6 +66,7 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
+	IDs                                              []string `json:"ids,omitempty"`
 	imported                                         bool
 	Binding                                          AccountBinding
 	probed                                           string
@@ -221,6 +222,11 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 	if routes != nil {
 		detail["reapprovals"] = result["reapprovals"]
 	}
+	if c.Action == "batchReapprove" || c.Action == "batchRefuse" {
+		detail["subscriptions"] = c.IDs
+		detail["count"] = len(c.IDs)
+		detail["revision"] = c.ID
+	}
 	if sub := s.Grants[c.ID]; sub.ReviewOf != "" {
 		detail["reviewOf"] = sub.ReviewOf
 		detail["revision"] = sub.Release
@@ -244,6 +250,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 }
 
 var roles = map[string]string{
+	"batchReapprove": "reviewer", "batchRefuse": "reviewer",
 	"accountStage": "operator", "accountApprove": "reviewer", "accountReject": "reviewer",
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
 	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator", "canary": "operator",
@@ -264,6 +271,8 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 	g := s.Grants[id]
 	out := M{"id": id}
 	switch c.Action {
+	case "batchReapprove", "batchRefuse":
+		return a.batch(s, u, c, now)
 	case "accountStage", "accountApprove", "accountReject":
 		if err := a.accountChange(s, u, c, now); err != nil {
 			return nil, err

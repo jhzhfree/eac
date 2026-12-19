@@ -111,6 +111,7 @@ function stageAccount() {
   });
 }
 interface Snapshot {
+  leaseMonitor?: boolean;
   documents?: Index<string>;
   reviews: Index<{ analysis?: import("./ContractImpact.vue").Analysis }>;
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
@@ -167,6 +168,30 @@ const data = ref<Snapshot>(),
   s = computed(() => data.value?.state),
   role = computed(() => data.value?.actor.Role);
 const generation = ref(0);
+const selectedReviews = ref<string[]>([]);
+const batchTarget = computed(
+  () => s.value?.Grants[selectedReviews.value[0] ?? ""]?.Release ?? "",
+);
+function reviewBatch(action: string) {
+  if (
+    !batchTarget.value ||
+    !selectedReviews.value.length ||
+    !reason.value.trim()
+  )
+    return;
+  const ids = [...selectedReviews.value];
+  if (
+    confirm(
+      t(action === "batchReapprove" ? "批量批准" : "批量拒绝") +
+        " · " +
+        ids.length +
+        " · " +
+        batchTarget.value +
+        "？",
+    )
+  )
+    command(action, batchTarget.value, { ids });
+}
 const page = ref("工作台"),
   token = ref(""),
   error = ref(""),
@@ -454,6 +479,7 @@ async function load() {
   if (!v || typeof v !== "object" || !("state" in v) || !("actor" in v))
     throw Error(t("数据格式错误"));
   data.value = v as Snapshot;
+  selectedReviews.value = [];
   generation.value++;
 }
 async function run(task: () => Promise<void>) {
@@ -1148,7 +1174,44 @@ onMounted(() => {
             {{ item.invoke ? t("可调用") : t("不可调用") }}
           </p>
         </article>
-        <article v-for="(g, id) in s.Grants">
+        <article v-if="role === 'reviewer' && selectedReviews.length">
+          <b>{{ t("已选复审申请") }} · {{ selectedReviews.length }} / 50</b>
+          <p>
+            {{ t("目标修订") }} <code>{{ batchTarget }}</code>
+          </p>
+          <button
+            :disabled="busy || !reason.trim()"
+            @click="reviewBatch('batchReapprove')"
+          >
+            {{ t("批量批准") }}
+          </button>
+          <button
+            :disabled="busy || !reason.trim()"
+            @click="reviewBatch('batchRefuse')"
+          >
+            {{ t("批量拒绝") }}
+          </button>
+          <button :disabled="busy" @click="selectedReviews = []">
+            {{ t("清空选择") }}
+          </button>
+        </article>
+        <article v-for="(g, id) in s.Grants" :key="id">
+          <label
+            v-if="role === 'reviewer' && g.reviewOf && g.Status === 'pending'"
+          >
+            <input
+              type="checkbox"
+              v-model="selectedReviews"
+              :value="id"
+              :disabled="
+                busy ||
+                g.Author === data.actor.ID ||
+                (!!batchTarget && batchTarget !== g.Release) ||
+                (selectedReviews.length >= 50 && !selectedReviews.includes(id))
+              "
+            />
+            {{ t("选择复审申请") }} · {{ g.Instance }}
+          </label>
           <b
             >{{ g.Instance }} → {{ s.Releases[g.Release]?.Service }} /
             {{ s.Releases[g.Release]?.Tool }}</b
@@ -1214,6 +1277,7 @@ onMounted(() => {
         </article>
       </template>
       <Standard
+        :lease-monitor="data.leaseMonitor ?? false"
         :documents="data.documents ?? {}"
         :policies="s.Policies ?? {}"
         v-if="['审批与任务', '审计记录', '工作台', '标准工具'].includes(page)"

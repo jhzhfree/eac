@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, computed } from "vue";
 import { t } from "./i18n";
 const props = defineProps<{
+  leaseMonitor: boolean;
   documents: Record<string, string>;
   policies: Record<string, unknown>;
   actor: { Role: string; ID: string };
@@ -189,18 +190,45 @@ async function audit(download = false) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 }
+const leaseRows = ref<
+  Array<{
+    zone: string;
+    scope: string;
+    inventoryEnabled: boolean;
+    checked: string;
+    lastSuccess: string;
+    stale: boolean;
+    compensated: number;
+    consecutiveFailures: number;
+    outstanding: number;
+    overdue: number;
+    oldestSeconds: number;
+  }>
+>([]);
 async function load() {
   if (props.page === "审计记录") return audit();
   if (props.page === "标准工具") return;
   const res = await props.api("/admin/v1/alerts");
   if (active && res && typeof res === "object")
     alerts.value = res as Record<string, number>;
+  if (props.page === "工作台" && props.leaseMonitor) {
+    const health = await props.api("/admin/v1/lease-health");
+    if (active && Array.isArray(health)) leaseRows.value = health;
+  }
   if (props.page === "审批与任务") {
     const rows = await props.api("/admin/v1/jobs");
     if (active && Array.isArray(rows)) jobs.value = rows;
   }
 }
-onMounted(() => perform(load));
+let refreshTimer: number | undefined;
+onMounted(() => {
+  perform(load);
+  if (props.page === "工作台")
+    refreshTimer = window.setInterval(() => {
+      if (!document.hidden && !busy.value) perform(load);
+    }, 30000);
+});
+onUnmounted(() => window.clearInterval(refreshTimer));
 function decide(j: Job, action: string) {
   perform(async () => {
     if (
@@ -326,6 +354,23 @@ function tools(mode: string) {
         >{{ t(alertLabels[k] ?? k) }} · {{ v }}</span
       >
     </div>
+  </article>
+  <article v-for="row in leaseRows" :key="row.scope">
+    <b>{{ t("租约对账监控") }} · {{ row.zone }} / {{ row.scope }}</b>
+    <p>
+      {{ row.inventoryEnabled ? t("已启用清单核对") : t("未启用清单核对") }} ·
+      {{ t("最近成功") }}
+      {{ row.lastSuccess ? new Date(row.lastSuccess).toLocaleString() : "—" }}
+    </p>
+    <strong v-if="row.stale">{{ t("租约巡检超时") }}</strong>
+    <p>
+      {{ t("连续失败次数") }} {{ row.consecutiveFailures }} ·
+      {{ t("累计补偿入队") }} {{ row.compensated }}
+    </p>
+    <p>
+      {{ t("数据库未结租约") }} {{ row.outstanding }} · {{ t("到期待处理") }}
+      {{ row.overdue }} · {{ t("最长等待秒数") }} {{ row.oldestSeconds }}
+    </p>
   </article>
   <template v-if="page === '审批与任务'">
     <form @submit.prevent="perform(load)">
