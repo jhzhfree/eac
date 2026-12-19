@@ -196,22 +196,27 @@ func TestReplicaTraffic(t *testing.T) {
 		if catchup != 0 && catchup <= rps {
 			t.Fatal("catch-up rate must exceed offered rate")
 		}
+		mode := os.Getenv("EAC_SPILLOVER")
+		if mode == "" {
+			mode = "0"
+		}
+		if mode != "0" && mode != "1" && mode != "adaptive" && mode != "balanced" {
+			t.Fatal("unknown EAC_SPILLOVER")
+		}
 		var pacer *eac.Pacer
 		if os.Getenv("EAC_PACE") == "1" {
 			if catchup != 0 || rps > 315 {
 				t.Fatal("paced profile requires <=315 RPS and no catch-up override")
 			}
-			pacer, e = eac.NewPacer(eac.Window{Duration: 10 * time.Millisecond, Limit: 4}, eac.Window{Duration: 100 * time.Millisecond, Limit: 37}, eac.Window{Duration: time.Second, Limit: 316})
+			limits := [3]int{4, 37, 316}
+			if mode == "balanced" {
+				limits = [3]int{5, 42, 319}
+			}
+			t.Logf("rolling windows 10ms/100ms/1s=%v", limits)
+			pacer, e = eac.NewPacer(eac.Window{Duration: 10 * time.Millisecond, Limit: limits[0]}, eac.Window{Duration: 100 * time.Millisecond, Limit: limits[1]}, eac.Window{Duration: time.Second, Limit: limits[2]})
 			if e != nil {
 				t.Fatal(e)
 			}
-		}
-		mode := os.Getenv("EAC_SPILLOVER")
-		if mode == "" {
-			mode = "0"
-		}
-		if mode != "0" && mode != "1" && mode != "adaptive" {
-			t.Fatal("unknown EAC_SPILLOVER")
 		}
 		spill := mode != "0"
 		if spill && pacer == nil {
@@ -235,7 +240,7 @@ func TestReplicaTraffic(t *testing.T) {
 			var blocked, diverted atomic.Int64
 			start := time.Now()
 			lanes := 1
-			if pacer != nil && mode != "1" {
+			if pacer != nil && (mode == "0" || mode == "adaptive") {
 				lanes = len(servers)
 			}
 			produce(lanes, func(first, stride int) {
@@ -259,6 +264,8 @@ func TestReplicaTraffic(t *testing.T) {
 						var chosen int
 						if mode == "adaptive" {
 							chosen = adaptiveReplica(budget, slots, replica, due)
+						} else if mode == "balanced" {
+							chosen = leastBusyReplica(budget, slots, replica)
 						} else {
 							chosen = waitReplica(budget, slots, replica, spill)
 						}
@@ -518,5 +525,44 @@ func TestAdaptiveReplica(t *testing.T) {
 	defer stop()
 	if adaptiveReplica(early, s, 0, time.Now().Add(time.Second)) != -1 || len(s[2]) != 0 {
 		t.Fatal("early spill or missed cancellation")
+	}
+}
+
+// With one producer, pending launches are served oldest first. The queue
+// lengths are hints only: a successful channel send still owns the slot.
+func leastBusyReplica(ctx context.Context, slots []chan struct{}, preferred int) int {
+	if ctx.Err() != nil {
+		return -1
+	}
+	best := preferred
+	for step := 1; step < len(slots); step++ {
+		i := (preferred + step) % len(slots)
+		if len(slots[i]) < len(slots[best]) {
+			best = i
+		}
+	}
+	select {
+	case slots[best] <- struct{}{}:
+		return best
+	default:
+		return waitReplica(ctx, slots, preferred, true)
+	}
+}
+
+func TestLeastBusyReplica(t *testing.T) {
+	slots := []chan struct{}{make(chan struct{}, 2), make(chan struct{}, 2), make(chan struct{}, 2)}
+	slots[0] <- struct{}{}
+	slots[0] <- struct{}{}
+	slots[1] <- struct{}{}
+	if leastBusyReplica(t.Context(), slots, 0) != 2 {
+		t.Fatal("expected idle replica")
+	}
+	if leastBusyReplica(t.Context(), slots, 0) != 1 {
+		t.Fatal("expected rotating tie break")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if leastBusyReplica(ctx, slots, 0) != -1 {
+		t.Fatal("admitted expired read")
 	}
 }
