@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/ticket"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -107,7 +108,8 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 		return nil, denied
 	}
 	var in importRequest
-	if decode(r.Body, &in) != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &in) != nil {
 		return nil, invalid
 	}
 	if len(in.Document) > 0 && in.Document[0] == '"' {

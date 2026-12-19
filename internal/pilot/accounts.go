@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/iam"
@@ -24,6 +25,7 @@ type AccountBinding struct {
 	Version string `json:"version"`
 }
 type accountRequest struct {
+	Expires   int64          `json:"expires"`
 	Binding   AccountBinding `json:"binding"`
 	Author    string         `json:"author"`
 	Connector string         `json:"connector"`
@@ -112,7 +114,7 @@ func (a *App) resolve(p *restProfile) (*restProfile, error) {
 	member.secret = file.Secret
 	return &member, nil
 }
-func (a *App) accountChange(s *State, u Actor, c Command) error {
+func (a *App) accountChange(s *State, u Actor, c Command, now time.Time) error {
 	id := c.ID
 	req, exists := s.PendingAccounts[id]
 	if c.Action != "accountStage" {
@@ -121,7 +123,7 @@ func (a *App) accountChange(s *State, u Actor, c Command) error {
 		}
 		if c.Action == "accountApprove" {
 			b := req.Binding
-			if c.probed != digest(req) || s.Blocked[id] || a.rest[b.System] == nil || req.Connector != a.rest[b.System].fingerprint() {
+			if req.Expires <= now.Unix() || c.probed != digest(req) || s.Blocked[id] || a.rest[b.System] == nil || req.Connector != a.rest[b.System].fingerprint() {
 				return denied
 			}
 			if s.Online == nil {
@@ -140,7 +142,8 @@ func (a *App) accountChange(s *State, u Actor, c Command) error {
 	}
 	b := c.Binding
 	p := a.rest[b.System]
-	if exists || id != accountKey(b.System, b.Name) || !b.valid() || p == nil || p.bind(b) == nil || s.Blocked[id] || b.Write && !p.bind(b).writes() {
+	member := p.bind(b)
+	if exists || id != accountKey(b.System, b.Name) || member == nil || s.Blocked[id] || b.Write && !member.writes() {
 		return invalid
 	}
 	x := s.Systems[b.System]
@@ -191,7 +194,7 @@ func (a *App) accountChange(s *State, u Actor, c Command) error {
 	if s.PendingAccounts == nil {
 		s.PendingAccounts = map[string]accountRequest{}
 	}
-	s.PendingAccounts[id] = accountRequest{Binding: b, Author: u.ID, Connector: p.fingerprint()}
+	s.PendingAccounts[id] = accountRequest{Binding: b, Author: u.ID, Connector: p.fingerprint(), Expires: now.Add(24 * time.Hour).Unix()}
 	return nil
 }
 
@@ -209,7 +212,7 @@ func (a *App) probeChange(ctx context.Context, u Actor, c *Command) error {
 		return conflict
 	}
 	req, ok := s.PendingAccounts[c.ID]
-	if !ok || req.Author == u.ID || !a.allowed(&s, u, *c) {
+	if !ok || req.Expires <= time.Now().Unix() || req.Author == u.ID || !a.allowed(&s, u, *c) {
 		return denied
 	}
 	b := req.Binding

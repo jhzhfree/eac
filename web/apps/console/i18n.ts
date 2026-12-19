@@ -1,6 +1,8 @@
 import { ref } from "vue";
 export const english = ref(localStorage.getItem("locale") === "en");
 const labels: Record<string, string> = {
+  认证方式: "Authentication method",
+  审核截止: "Review by",
   在线登记与轮换: "Register or rotate an account",
   授权项目: "Approved project",
   "凭据文件 SHA-256": "Credential file SHA-256",

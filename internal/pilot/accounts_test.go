@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/redis/go-redis/v9"
@@ -156,5 +157,39 @@ func TestOnlineRotation(t *testing.T) {
 			}
 			read("")
 		})
+	}
+}
+
+func TestAccountBoundaries(t *testing.T) {
+	a := App{Backend: &Backend{Zone: "local", Environment: "test", Writes: true}, Users: map[string]string{"foreign": "operator@other"}}
+	if a.RegisterREST(assetProfile, `{"assetKey":"`+iam.ID()+`"}`) != nil {
+		t.Fatal("profile")
+	}
+	s := State{Systems: map[string]System{"assets": {Code: "assets", Zone: "local", Environment: "test"}}}
+	now := time.Now()
+	b := AccountBinding{System: "assets", Name: "acct", Project: "team", Auth: "bearer", Version: iam.Hash(iam.ID())}
+	cmd := Command{ID: accountKey("assets", "acct"), Action: "accountStage", Reason: "test", Binding: b}
+	if _, e := a.apply(&s, Actor{"foreign", "operator"}, cmd, now); e != denied {
+		t.Fatal("foreign operator")
+	}
+	if _, e := a.apply(&s, Actor{"op", "operator"}, cmd, now); e != nil {
+		t.Fatal(e)
+	}
+	approve := Command{ID: cmd.ID, Action: "accountApprove", Reason: "test"}
+	reviewer := Actor{"review", "reviewer"}
+	if _, e := a.apply(&s, reviewer, approve, now); e != denied {
+		t.Fatal("unprobed candidate")
+	}
+	approve.probed = digest(s.PendingAccounts[cmd.ID])
+	if _, e := a.apply(&s, reviewer, approve, now.Add(24*time.Hour)); e != denied {
+		t.Fatal("expired candidate")
+	}
+	if _, e := a.apply(&s, reviewer, approve, now); e != nil {
+		t.Fatal(e)
+	}
+	cmd.Binding.Write = true
+	cmd.Binding.Version = iam.Hash(iam.ID())
+	if _, e := a.apply(&s, Actor{"op", "operator"}, cmd, now); e != denied {
+		t.Fatal("rotation elevated write access")
 	}
 }

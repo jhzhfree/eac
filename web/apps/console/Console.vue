@@ -123,6 +123,7 @@ interface Snapshot {
   state: {
     online?: Index<AccountBinding>;
     pendingAccounts?: Index<{
+      expires: number;
       binding: AccountBinding;
       author: string;
       connector: string;
@@ -679,7 +680,7 @@ onMounted(() => {
               pattern="[A-Za-z0-9_\-]{1,64}"
               :placeholder="t('授权项目')"
             />
-            <select v-model="accountDraft.auth">
+            <select v-model="accountDraft.auth" :aria-label="t('认证方式')">
               <option value="bearer">Bearer</option>
               <option value="apiKey">API Key</option>
             </select>
@@ -709,6 +710,10 @@ onMounted(() => {
           <section v-for="(change, id) in s.pendingAccounts" :key="id">
             <h3>{{ t("待审核") }} · {{ id }} · {{ change.author }}</h3>
             <pre>{{ JSON.stringify(change.binding, null, 2) }}</pre>
+            <p>
+              {{ t("审核截止") }} ·
+              {{ new Date(change.expires * 1000).toLocaleString() }}
+            </p>
             <code>{{ change.connector }}</code>
             <template
               v-if="role === 'reviewer' && change.author !== data.actor.ID"

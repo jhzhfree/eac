@@ -188,6 +188,8 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 		return nil, conflict
 	}
 	before := digest(s)
+	pending := s.PendingAccounts[c.ID]
+	oldBinding := s.Online[c.ID]
 	result, e := a.apply(&s, actor, c, time.Now())
 	if e != nil {
 		return nil, e
@@ -196,8 +198,18 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 	if _, e = tx.Exec(ctx, "UPDATE control SET data=$1 WHERE id=1", s); e != nil {
 		return nil, unavailable
 	}
+	detail := M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}
+	if c.Action == "accountStage" || c.Action == "accountApprove" || c.Action == "accountReject" {
+		if c.Action == "accountStage" {
+			pending = s.PendingAccounts[c.ID]
+		}
+		detail["accountVersion"] = pending.Binding.Version
+		detail["previousVersion"] = oldBinding.Version
+		detail["applicant"] = pending.Author
+		detail["connectorRevision"] = pending.Connector
+	}
 	var seq int64
-	if e = tx.QueryRow(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4) RETURNING seq", actor.ID, c.Action, c.ID, M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}).Scan(&seq); e != nil || tx.Commit(ctx) != nil {
+	if e = tx.QueryRow(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4) RETURNING seq", actor.ID, c.Action, c.ID, detail).Scan(&seq); e != nil || tx.Commit(ctx) != nil {
 		return nil, unavailable
 	}
 	result["version"] = s.Version
@@ -227,7 +239,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 	out := M{"id": id}
 	switch c.Action {
 	case "accountStage", "accountApprove", "accountReject":
-		if err := a.accountChange(s, u, c); err != nil {
+		if err := a.accountChange(s, u, c, now); err != nil {
 			return nil, err
 		}
 	case "policyDraft":

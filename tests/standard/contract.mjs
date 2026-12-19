@@ -184,6 +184,7 @@ try {
             binding: commands.at(-1).Binding,
             author: "operator",
             connector: "v1",
+            expires: Math.floor(Date.now() / 1000) + 600,
         },
     };
     await page.reload();
