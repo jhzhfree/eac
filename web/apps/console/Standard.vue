@@ -59,6 +59,34 @@ const target = ref({
   policy: "",
   environment: "test",
 });
+const operationIds = ref<string[]>([]);
+async function selectFile(event: Event) {
+  const selected = (event.target as HTMLInputElement).files?.[0];
+  file.value = undefined;
+  operationIds.value = [];
+  target.value.OperationID = "";
+  if (!selected) return;
+  if (selected.size > 30000) {
+    message.value = t("输入无效");
+    return;
+  }
+  try {
+    const doc = JSON.parse(await selected.text()) as {
+      paths: Record<string, Record<string, { operationId?: string }>>;
+    };
+    const ids = Object.values(doc.paths).flatMap((methods) =>
+      Object.values(methods).flatMap((op) =>
+        op.operationId ? [op.operationId] : [],
+      ),
+    );
+    if (!ids.length || new Set(ids).size !== ids.length) throw Error();
+    operationIds.value = ids;
+    target.value.OperationID = ids.length === 1 ? (ids[0] ?? "") : "";
+    file.value = selected;
+  } catch {
+    message.value = t("输入无效");
+  }
+}
 const file = ref<File>(),
   query = ref("");
 const alertLabels: Record<string, string> = {
@@ -171,7 +199,7 @@ function tools(mode: string) {
     const x = target.value;
     if (mode === "import") {
       if (!file.value || file.value.size > 30000) throw Error(t("输入无效"));
-      const Document: unknown = JSON.parse(await file.value.text());
+      const Document = await file.value.text();
       output.value = await props.api("/admin/v1/imports", {
         System: x.System,
         Service: x.Service,
@@ -262,8 +290,7 @@ function tools(mode: string) {
       <b v-if="j.title">{{ t("计划变更") }} · {{ j.title }}</b>
       <details>
         <summary>{{ t("版本与摘要") }}</summary>
-        <code>{{ j.revision }}</code
-        ><code>{{ j.digest }}</code>
+        <code>{{ j.revision }}</code><code>{{ j.digest }}</code>
       </details>
       <code>{{ t("调用编号") }} · {{ j.id }}</code>
       <template
@@ -372,16 +399,20 @@ function tools(mode: string) {
           v-model="target.Service"
           :placeholder="t('服务')"
         />
-        <input v-model="target.OperationID" placeholder="operationId" /><input
-          v-model="target.Instance"
-          :placeholder="t('实例 ID')"
-        />
+        <select v-if="operationIds.length" v-model="target.OperationID">
+          <option value="">{{ t("选择操作") }}</option>
+          <option v-for="op in operationIds">{{ op }}</option>
+        </select>
+        <input
+          v-else
+          v-model="target.OperationID"
+          placeholder="operationId"
+        /><input v-model="target.Instance" :placeholder="t('实例 ID')" />
         <template v-if="actor.Role === 'author'"
-          ><input
-            type="file"
-            accept=".json"
-            @change="file = ($event.target as HTMLInputElement).files?.[0]"
-          /><button @click="tools('import')">
+          ><input type="file" accept=".json" @change="selectFile" /><button
+            :disabled="!file || !target.OperationID"
+            @click="tools('import')"
+          >
             {{ t("生成导入候选") }}
           </button></template
         >

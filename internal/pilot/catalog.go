@@ -106,6 +106,13 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if decode(r.Body, &in) != nil {
 		return nil, invalid
 	}
+	if len(in.Document) > 0 && in.Document[0] == '"' {
+		var source string
+		if json.Unmarshal(in.Document, &source) != nil {
+			return nil, invalid
+		}
+		in.Document = json.RawMessage(source)
+	}
 	if a.rest[in.System] != nil {
 		in.Dynamic = true
 	}

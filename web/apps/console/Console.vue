@@ -3,7 +3,20 @@ import { t, toggleLanguage, english } from "./i18n";
 import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
+interface Contract {
+  method: string;
+  path: string;
+  inputs: Index<{
+    type: string;
+    constant?: string;
+    required?: boolean;
+    default?: string;
+  }>;
+  outputs: Index<unknown>;
+}
 interface Release {
+  contract?: Contract;
+  Tag?: string;
   source?: string;
   pin?: string;
   Tool: string;
@@ -31,7 +44,13 @@ interface Snapshot {
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
   actor: { Role: string; ID: string };
   metrics: Index<number>;
-  accounts: Index<{ project: string; write: boolean }>;
+  accounts: Index<{ project: string; write: boolean; system?: string }>;
+  rest: Index<{
+    routes: Index<string>;
+    account: string;
+    revision: string;
+    auth: string;
+  }>;
   connector: { Endpoint: string; Environment: string; Zone: string };
   state: {
     Version: number;
@@ -70,7 +89,7 @@ const page = ref("工作台"),
   filter = ref(""),
   offset = ref(0);
 const reason = ref(t("试点配置")),
-  system = ref({ Name: "", Owner: "", Code: "", Category: "ITSM" }),
+  system = ref({ Name: "", Owner: "", Code: "", Category: "" }),
   device = ref({
     App: "",
     Agent: "",
@@ -155,6 +174,88 @@ const manifest = ref({
   Description: "",
   Tag: "",
 });
+const profile = computed(() => data.value?.rest?.[manifest.value.System]);
+const mapping = ref("");
+const route = ref("");
+const samples = ref<Index<string>>({});
+function chooseRoute() {
+  const [method, path] = route.value.split(" ");
+  if (!method || !path) {
+    mapping.value = "";
+    return;
+  }
+  const inputs = Object.fromEntries(
+    Array.from(path.matchAll(/[{]([^}]+)[}]/g), (m) => [
+      m[1],
+      { in: "path", target: m[1], type: "string", required: true },
+    ]),
+  );
+  mapping.value = JSON.stringify(
+    {
+      method,
+      path,
+      inputs,
+      outputs: { label: { type: "string", path: "label" } },
+    },
+    null,
+    2,
+  );
+}
+function resetRoute() {
+  manifest.value.source = "";
+  manifest.value.pin = "";
+  route.value = Object.keys(profile.value?.routes ?? {})[0] ?? "";
+  chooseRoute();
+}
+function revise(r: Release) {
+  if (!r.contract) return;
+  manifest.value = {
+    System: r.System,
+    Service: r.Service,
+    Tool: r.Tool,
+    Tag: r.Tag ?? "",
+    Description: r.Description,
+    Operation: r.Operation,
+    source: "",
+    pin: "",
+  };
+  route.value = r.contract.method + " " + r.contract.path;
+  mapping.value = JSON.stringify(r.contract, null, 2);
+  document.getElementById("candidate")?.scrollIntoView();
+}
+function submitCandidate() {
+  if (!profile.value) {
+    command("candidate", "", { Manifest: manifest.value });
+    return;
+  }
+  try {
+    const contract = JSON.parse(mapping.value) as Contract;
+    if (!route.value || contract.method + " " + contract.path !== route.value)
+      throw Error();
+    command("candidate", "", {
+      Manifest: {
+        ...manifest.value,
+        Operation: contract.method === "GET" ? "list" : "create",
+        contract,
+      },
+    });
+  } catch {
+    error.value = t("请核对路由与契约 JSON");
+  }
+}
+function example(r: Release) {
+  if (!r.contract)
+    return r.Operation === "list"
+      ? { page: 0 }
+      : { title: t("示例工单"), key: "unique_key" };
+  const args: Index<unknown> = {};
+  for (const [k, f] of Object.entries(r.contract.inputs ?? {})) {
+    if (f.constant || !f.required) continue;
+    args[k] = f.type === "boolean" ? true : f.type === "integer" ? 1 : "sample";
+  }
+  if (r.contract.method !== "GET") args.key = "unique_key";
+  return args;
+}
 const grant = ref({
   Instance: "",
   Release: "",
@@ -226,12 +327,22 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     );
   return r.status === 204 ? null : r.json();
 }
+const availableAccounts = computed(() => {
+  const rel = s.value?.Releases[grant.value.Release];
+  return Object.entries(data.value?.accounts ?? {})
+    .filter(([, a]) => (rel?.contract ? a.system === rel.System : !a.system))
+    .map(([id]) => id);
+});
 function testRelease(r: Release) {
   run(async () => {
-    const Input =
-      r.Operation === "list"
-        ? { page: 0 }
-        : { title: t("示例工单"), key: "validate" };
+    let Input: unknown = example(r);
+    if (r.contract && samples.value[r.ID]) {
+      try {
+        Input = JSON.parse(samples.value[r.ID] ?? "");
+      } catch {
+        throw Error(t("输入无效"));
+      }
+    }
     const report = await request("/admin/v1/validate", { ID: r.ID, Input });
     note.value =
       t("模拟测试通过 · 未调用业务系统") + " · " + JSON.stringify(report);
@@ -323,10 +434,7 @@ function copy(r: Release) {
         url: location.origin + "/mcp/" + r.Service,
         transport: "streamable-http",
         tool: r.Tool,
-        arguments:
-          r.Operation === "list"
-            ? { page: 0 }
-            : { title: t("示例"), key: "unique_key" },
+        arguments: example(r),
       }),
     );
     note.value = t("已复制接入示例");
@@ -376,7 +484,7 @@ onMounted(() => {
           {{ t(tab) }}
         </button>
       </nav>
-      <small>V1.0 · RC</small>
+      <small>V1.1 · DEV</small>
     </aside>
     <main class="workspace">
       <header>
@@ -436,8 +544,16 @@ onMounted(() => {
               {{ new Date(w.lastSeen).toLocaleString() }}
             </p>
           </section>
-          <h2>{{ t("工单连接器") }} · {{ data.connector.Zone }}</h2>
-          <p>{{ data.connector.Endpoint }} · GET /tickets · POST /tickets</p>
+          <h2>{{ t("业务连接器") }} · {{ data.connector.Zone }}</h2>
+          <p v-if="data.connector.Endpoint">
+            {{ t("工单连接器") }} · {{ data.connector.Endpoint }} · GET /tickets
+            · POST /tickets
+          </p>
+          <details v-for="(p, sys) in data.rest" :key="sys">
+            <summary>{{ sys }} · {{ p.account }} · {{ p.auth }}</summary>
+            <code>{{ p.revision }}</code>
+            <p v-for="(_, path) in p.routes">{{ path }}</p>
+          </details>
           <p v-for="(a, id) in data.accounts">
             {{ id }} / {{ a.project }} ·
             {{ a.write ? t("允许写入") : t("只读") }}
@@ -585,9 +701,10 @@ onMounted(() => {
         </article>
         <form
           v-if="role === 'author'"
-          @submit.prevent="command('candidate', '', { Manifest: manifest })"
+          id="candidate"
+          @submit.prevent="submitCandidate"
         >
-          <select required v-model="manifest.System">
+          <select required v-model="manifest.System" @change="resetRoute">
             <option value="">{{ t("关联系统") }}</option>
             <option v-for="x in s.Systems">{{ x.Code }}</option></select
           ><input
@@ -598,7 +715,7 @@ onMounted(() => {
             v-model="manifest.Tool"
             :placeholder="t('工具')"
             required
-          /><select v-model="manifest.Operation">
+          /><select v-if="!profile" v-model="manifest.Operation">
             <option value="list">{{ t("R0 查询") }}</option>
             <option value="create">{{ t("R1 创建") }}</option>
             <option value="submit">{{ t("R2 审批提交") }}</option></select
@@ -606,7 +723,27 @@ onMounted(() => {
             v-model="manifest.Description"
             :placeholder="t('工具描述')"
             required
-          /><input v-model="manifest.Tag" :placeholder="t('标签')" /><label
+          /><input v-model="manifest.Tag" :placeholder="t('标签')" />
+          <section class="mapping" v-if="profile">
+            <label
+              >{{ t("已批准路由")
+              }}<select required v-model="route" @change="chooseRoute">
+                <option v-for="(_, key) in profile.routes" :value="key">
+                  {{ key }}
+                </option>
+              </select></label
+            >
+            <p>{{ t("动态契约与字段映射") }} · {{ profile.account }}</p>
+            <textarea
+              required
+              rows="16"
+              spellcheck="false"
+              v-model="mapping"
+              :aria-label="t('动态契约与字段映射')"
+            ></textarea>
+            <small>{{ t("只填写业务字段，主体与项目由平台注入。") }}</small>
+          </section>
+          <label v-else
             >{{ t("上游别名（可选）")
             }}<input
               v-model.trim="manifest.source"
@@ -633,7 +770,10 @@ onMounted(() => {
           </button>
         </form>
         <article v-for="r in s.Releases">
-          <b>{{ r.Service }} / {{ r.Tool }} · {{ r.Operation }}</b>
+          <b
+            >{{ r.Service }} / {{ r.Tool }} ·
+            {{ r.contract?.method ?? r.Operation }} {{ r.contract?.path }}</b
+          >
           <em>{{
             active(r) ? t("已激活") : t(labels[r.Status] ?? r.Status)
           }}</em>
@@ -651,6 +791,16 @@ onMounted(() => {
           <details>
             <summary>{{ t("审核契约、目标和版本差异") }}</summary>
             <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
+            <button v-if="r.contract && role === 'author'" @click="revise(r)">
+              {{ t("复制为新修订") }}
+            </button>
+            <textarea
+              v-if="r.contract && (role === 'author' || role === 'reviewer')"
+              v-model="samples[r.ID]"
+              :placeholder="JSON.stringify(example(r))"
+              :aria-label="t('模拟参数')"
+              rows="3"
+            ></textarea>
             <button
               v-if="role === 'author' || role === 'reviewer'"
               @click="testRelease(r)"
@@ -701,7 +851,11 @@ onMounted(() => {
           >
             <option value="">{{ t("选择实例") }}</option>
             <option v-for="(_, id) in s.Devices">{{ id }}</option></select
-          ><select required v-model="grant.Release">
+          ><select
+            required
+            v-model="grant.Release"
+            @change="grant.Account = ''"
+          >
             <option value="">{{ t("生效能力") }}</option>
             <option
               v-for="r in Object.values(s.Releases).filter(
@@ -715,7 +869,7 @@ onMounted(() => {
             </option></select
           ><select required v-model="grant.Account">
             <option value="">{{ t("业务账号") }}</option>
-            <option v-for="(_, id) in data.accounts">{{ id }}</option></select
+            <option v-for="id in availableAccounts">{{ id }}</option></select
           ><select v-model="grant.Action">
             <option value="both">{{ t("发现和调用") }}</option>
             <option value="discover">{{ t("仅发现") }}</option>

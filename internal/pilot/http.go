@@ -86,7 +86,11 @@ func (a *App) Handler(static string) http.Handler {
 			fail(w, invalid)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 32768)
+		limit := int64(32768)
+		if r.URL.Path == "/admin/v1/imports" {
+			limit = 65536
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" {
@@ -521,7 +525,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
 			version = init.ProtocolVersion
 		}
-		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.0.0-rc"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.1.0-dev"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
 	case "ping":
 		reply["result"] = M{}
 	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":

@@ -1,6 +1,15 @@
 import { ref } from "vue";
 export const english = ref(localStorage.getItem("locale") === "en");
 const labels: Record<string, string> = {
+  选择操作: "Select operation",
+  业务连接器: "Business connectors",
+  已批准路由: "Approved route",
+  动态契约与字段映射: "Dynamic contract and field mapping",
+  复制为新修订: "Copy as new revision",
+  模拟参数: "Mock arguments",
+  "请核对路由与契约 JSON": "Check the route and contract JSON",
+  "只填写业务字段，主体与项目由平台注入。":
+    "Enter business fields only. EAC injects the subject and project.",
   已隔离: "Quarantined",
   确认分配版本: "Confirm revision assignment",
   网络区: "Network zone",

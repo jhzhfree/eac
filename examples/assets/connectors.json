@@ -1,0 +1,17 @@
+{
+  "assets": {
+    "endpoint": "https://assets.example",
+    "network": "10.42.0.0/16",
+    "auth": "bearer",
+    "account": "inventory",
+    "project": "ops",
+    "version": "v1",
+    "health": "/health",
+    "secretRef": "assetKey",
+    "idempotent": true,
+    "routes": {
+      "GET /assets/{code}": "",
+      "PATCH /assets/{code}": "/receipts"
+    }
+  }
+}

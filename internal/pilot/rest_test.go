@@ -1,14 +1,15 @@
 package pilot
 
 import (
+	"bytes"
 	"encoding/json"
-	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/redis/go-redis/v9"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,24 +136,36 @@ func TestRESTLifecycle(t *testing.T) {
 		version++
 		return result["id"].(string)
 	}
+	doc, err := os.ReadFile("../../examples/assets/openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorKey := iam.ID()
+	a.Operators = map[string]Actor{authorKey: {"author", "author"}}
+	handler := a.Handler(t.TempDir())
 	for _, tool := range []string{"lookup", "enable"} {
-		m, e := parseDocument(importRequest{Dynamic: true, System: "assets", Service: "inventory", OperationID: "lookup", Document: json.RawMessage(assetDoc)})
-		if e != nil {
-			t.Fatal(e)
+		payload, _ := json.Marshal(M{"System": "assets", "Service": "inventory", "OperationID": tool, "Document": string(doc), "Version": version})
+		req := httptest.NewRequest("POST", "/admin/v1/imports", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+authorKey)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var result struct{ ID string }
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
+			t.Fatal("import", w.Code)
 		}
-		if tool == "enable" {
-			m.Tool = tool
-			m.Operation = "create"
-			m.Contract.Method = "PATCH"
-			m.Contract.Inputs["active"] = contract.Field{In: "body", Target: "enabled", Type: "boolean", Required: true}
+		rev := result.ID
+		version++
+		draft, err := a.state(ctx)
+		if err != nil || draft.Releases[rev].Status != "pending" || draft.Active["inventory/"+tool] != "" {
+			t.Fatal("import auto-published")
 		}
-		rev := run("author", Command{Action: "candidate", Manifest: m})
 		run("reviewer", Command{Action: "approve", ID: rev})
 		run("operator", Command{Action: "activate", ID: rev})
 		g := run("author", Command{Action: "subscribe", Grant: Grant{Instance: "agent", Release: rev, Account: "inventory", Action: "both", Expires: time.Now().Unix() + 120}})
 		run("reviewer", Command{Action: "grant", ID: g})
 	}
-	handler := a.Handler(t.TempDir())
+
 	call := func(path, body string, want int) string {
 		t.Helper()
 		method := "GET"
@@ -183,8 +196,21 @@ func TestRESTLifecycle(t *testing.T) {
 		t.Fatal("MCP")
 	}
 	const update = "/v1/call/inventory/enable"
-	const args = `{"code":"A","active":true,"key":"one"}`
+	const args = `{"code":"A","enabled":true,"key":"one"}`
+	var group sync.WaitGroup
+	replies := make([]string, 8)
+	for i := range replies {
+		group.Go(func() { replies[i] = call(update, args, 202) })
+	}
+	group.Wait()
 	var out Result
+	for _, reply := range replies {
+		var other Result
+		if json.Unmarshal([]byte(reply), &other) != nil || other.ID == "" || out.ID != "" && other.ID != out.ID {
+			t.Fatal("multiple invocations")
+		}
+		out = other
+	}
 	if json.Unmarshal([]byte(call(update, args, 202)), &out) != nil || out.Status != "UNKNOWN" {
 		t.Fatal("expected uncertain write")
 	}
