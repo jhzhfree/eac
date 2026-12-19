@@ -1,0 +1,15 @@
+services:
+  eac:
+    environment:
+      EAC_METRICS_TOKEN_FILE: /run/eac/metrics/token
+    volumes:
+      - ${EAC_METRICS_DIR:?set dedicated token directory}:/run/eac/metrics:ro
+  prometheus:
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    ports: ["127.0.0.1:19091:9090"]
+    volumes:
+      - ../monitoring:/etc/prometheus:ro
+      - ${EAC_METRICS_DIR:?set dedicated token directory}:/run/eac/metrics:ro
+      - metrics-data:/prometheus
+volumes:
+  metrics-data:

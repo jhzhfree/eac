@@ -53,6 +53,7 @@ func (a *App) Handler(static string) http.Handler {
 	mux.HandleFunc("GET /auth/login", a.login)
 	mux.HandleFunc("GET /auth/callback", a.login)
 	mux.HandleFunc("POST /auth/logout", a.login)
+	mux.HandleFunc("GET /metrics", a.metrics)
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) { write(w, 200, M{"live": true}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if !a.available(r.Context()) || a.DB.Ping(r.Context()) != nil || a.Cache.Ping(r.Context()).Err() != nil {
@@ -93,7 +94,7 @@ func (a *App) Handler(static string) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" {
+		if a.Strict && r.URL.Path != "/livez" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" {
 			// The tool handler always checks the epoch and readiness in its first
 			// snapshot query before authentication. Match the exact registered route.
 			_, pattern := mux.Handler(r)

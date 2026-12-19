@@ -75,6 +75,7 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	a.MetricsTokenFile = os.Getenv("EAC_METRICS_TOKEN_FILE")
 	if raw := os.Getenv("EAC_NOTICE_CHANNELS"); raw != "" && a.RegisterChannels(raw) != nil {
 		log.Fatal("invalid notification channels")
 	}

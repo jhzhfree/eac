@@ -1,0 +1,15 @@
+groups:
+  - name: eac
+    rules:
+      - alert: EACScrapeDown
+        expr: up{job="eac"} == 0 or absent(up{job="eac"})
+        for: 1m
+        labels: {severity: critical}
+      - alert: EACLeaseUnhealthy
+        expr: eac_lease_stale > 0 or eac_lease_failures > 0 or eac_lease_overdue > 0 or eac_lease_retries > 0
+        for: 1m
+        labels: {severity: critical}
+      - alert: EACDeliveryBlocked
+        expr: eac_delivery_failed > 0 or eac_delivery_delayed > 0
+        for: 1m
+        labels: {severity: warning}

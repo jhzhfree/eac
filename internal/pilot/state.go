@@ -80,6 +80,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	MetricsTokenFile                                string
 	channels                                        map[string]*deliveryChannel
 	documents                                       map[string]*documentSource
 	bao                                             *baoClient
