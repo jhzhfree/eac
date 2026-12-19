@@ -289,10 +289,15 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			if scope := a.scope(u); scope != "" && scope != sys {
 				continue
 			}
-			for name, m := range p.members {
+			for name, m := range a.members(s, sys) {
 				accounts[name] = M{"blocked": s.Blocked[accountKey(sys, name)], "project": m.Project, "write": m.writes(), "system": sys, "disabled": m.Disabled, "auth": m.Auth}
 			}
 			profiles[sys] = M{"approval": p.Approval, "routes": p.Routes, "account": p.Account, "revision": p.fingerprint(), "auth": p.Auth}
+		}
+		s.Retired = nil
+		if u.Role != "reviewer" && u.Role != "operator" {
+			s.PendingAccounts = nil
+			s.Online = nil
 		}
 		write(w, 200, M{"rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
@@ -307,8 +312,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		var profile *restProfile
 		var system string
-		for sys, p := range a.rest {
-			if m := p.member(body.Account); m != nil {
+		s, err := a.state(ctx)
+		if err != nil {
+			reject(unavailable)
+			return
+		}
+		for sys := range a.rest {
+			if m := a.member(s, sys, body.Account); m != nil {
 				profile = m
 				system = sys
 			}

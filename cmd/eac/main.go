@@ -68,7 +68,7 @@ func main() {
 	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "") && b.Init() != nil {
 		log.Fatal("invalid endpoint")
 	}
-	a := &pilot.App{StorageKey: env("STORAGE_KEY"), DB: db, Cache: cache, Backend: b, Origin: env("ORIGIN"), Issuer: env("ISSUER"), IDP: env("IDP_INTERNAL"), WebSecret: env("WEB_SECRET"), Audience: env("AUDIENCE"), Scope: os.Getenv("REQUIRED_SCOPE"), Operators: map[string]pilot.Actor{}}
+	a := &pilot.App{CredentialDir: os.Getenv("REST_CREDENTIAL_DIR"), StorageKey: env("STORAGE_KEY"), DB: db, Cache: cache, Backend: b, Origin: env("ORIGIN"), Issuer: env("ISSUER"), IDP: env("IDP_INTERNAL"), WebSecret: env("WEB_SECRET"), Audience: env("AUDIENCE"), Scope: os.Getenv("REQUIRED_SCOPE"), Operators: map[string]pilot.Actor{}}
 	if (b.Endpoint != "" && json.Unmarshal([]byte(env("ACCOUNTS")), &a.Accounts) != nil) || json.Unmarshal([]byte(env("USER_ROLES")), &a.Users) != nil {
 		log.Fatal("identity configuration")
 	}

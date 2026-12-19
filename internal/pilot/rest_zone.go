@@ -13,11 +13,18 @@ import (
 // The gateway sends only the reviewed contract and caller arguments. The
 // destination, credential and project always come from worker configuration.
 type restTask struct {
+	Binding   *AccountBinding `json:"binding,omitempty"`
 	System    System
 	Manifest  Manifest
 	Arguments M
 }
 
+func bindingOf(p *restProfile) AccountBinding {
+	if p.binding != nil {
+		return *p.binding
+	}
+	return AccountBinding{}
+}
 func accountKey(system, account string) string { return "account/" + system + "/" + account }
 func (a *App) accountProbe(ctx context.Context, system string, p *restProfile) error {
 	active := func(c context.Context) bool {
@@ -28,13 +35,17 @@ func (a *App) accountProbe(ctx context.Context, system string, p *restProfile) e
 		return denied
 	}
 	if p.backend.Zone == a.Backend.Zone {
-		return p.probe(ctx)
+		member, e := a.resolve(p)
+		if e != nil {
+			return e
+		}
+		return member.probe(ctx)
 	}
 	_, _, e := a.remoteREST(ctx, restTask{System: System{Code: system}}, p, "", iam.ID(), a.rest[system].fingerprint(), "probe", active)
 	return e
 }
 func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, id string, args M, mode string, check func(context.Context) bool) ([]M, int64, error) {
-	p := a.rest[r.System].member(account)
+	p := a.member(s, r.System, account)
 	if p == nil || !a.current(&s, r) || check == nil {
 		return nil, 0, denied
 	}
@@ -45,7 +56,7 @@ func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, i
 		if mode == "receipt" && !check(ctx) {
 			return nil, 0, denied
 		}
-		return a.executeREST(ctx, r, account, who, id, args, mode == "receipt")
+		return a.executeREST(ctx, p, r, account, who, id, args, mode == "receipt")
 	}
 	return a.remoteREST(ctx, restTask{System: s.Systems[r.System], Manifest: r.Manifest, Arguments: args}, p, who, id, r.ID, mode, check)
 }
@@ -54,12 +65,19 @@ func (a *App) remoteREST(ctx context.Context, payload restTask, p *restProfile, 
 	if !ok || b.Environment != p.backend.Environment {
 		return nil, 0, denied
 	}
+	payload.Binding = p.binding
 	data, e := json.Marshal(payload)
 	if e != nil {
 		return nil, 0, invalid
 	}
 	t := zone.Task{Binding: b, Payload: data, ID: id, Revision: revision, Account: p.Account, Project: p.Project, Who: who, Operation: mode}
 	res, e := a.Hub.Dispatch(ctx, t, func(c context.Context) bool {
+		if mode != "probe" {
+			next, err := a.state(c)
+			if err != nil || next.Online[accountKey(payload.System.Code, p.Account)] != bindingOf(p) {
+				return false
+			}
+		}
 		return a.available(c) && check(c) && a.event(c, "worker", "worker.claim", id, M{"revision": revision, "zone": b.Zone, "operation": mode, "account": p.Account}) == nil
 	})
 	if errors.Is(e, zone.ErrOffline) {
@@ -97,6 +115,12 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 	x, m := job.System, job.Manifest
 	profile := a.rest[x.Code]
 	p := profile.member(t.Account)
+	if job.Binding != nil {
+		if job.Binding.System != x.Code || job.Binding.Name != t.Account {
+			return zone.Result{}, denied
+		}
+		p = profile.bind(*job.Binding)
+	}
 	if p == nil || p.Project != t.Project || p.backend.Zone != t.Zone {
 		return zone.Result{}, denied
 	}
@@ -104,11 +128,15 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 		if t.Revision != profile.fingerprint() || t.Who != "" || job.Arguments != nil || m.Contract != nil {
 			return zone.Result{}, denied
 		}
-		return zone.Result{}, p.probe(ctx)
+		member, e := a.resolve(p)
+		if e != nil {
+			return zone.Result{}, e
+		}
+		return zone.Result{}, member.probe(ctx)
 	}
 	if t.Operation != "invoke" && t.Operation != "receipt" || m.System != x.Code || m.Contract == nil || a.restRevision(m, x) == "" || digest([]any{m, x, profile.fingerprint(), t.Binding}) != t.Revision {
 		return zone.Result{}, denied
 	}
-	rows, n, e := a.executeREST(ctx, Release{Manifest: m, ID: t.Revision}, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt")
+	rows, n, e := a.executeREST(ctx, p, Release{Manifest: m, ID: t.Revision}, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt")
 	return zone.Result{Records: rows, ReceiptID: n}, e
 }

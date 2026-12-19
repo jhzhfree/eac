@@ -80,8 +80,8 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	}
 	sub := s.Grants[gid]
 	id := iam.ID()
-	j := envelope{Arguments: in.args, Principal: p, Input: in, Release: r.ID, Grant: gid, Policy: s.PolicyID, Account: sub.Account, Project: a.project(r, sub.Account), Tool: r.key(), Owner: s.Devices[p.ID].Owner, Applicant: sub.Author, System: r.System}
-	if r.Contract != nil && (j.Project == "" || !a.rest[r.System].member(sub.Account).writes()) {
+	j := envelope{Arguments: in.args, Principal: p, Input: in, Release: r.ID, Grant: gid, Policy: s.PolicyID, Account: sub.Account, Project: a.project(s, r, sub.Account), Tool: r.key(), Owner: s.Devices[p.ID].Owner, Applicant: sub.Author, System: r.System}
+	if r.Contract != nil && (j.Project == "" || !a.member(s, r.System, sub.Account).writes()) {
 		return out, denied
 	}
 	blob, e := a.seal(id, j)
@@ -262,7 +262,7 @@ func (a *App) work(ctx context.Context) {
 	p := j.Principal
 	r, gid, g, ok := s.permit(p.ID, j.Tool, "invoke", p.Delegate, time.Now().Unix())
 	j.Input.args = j.Arguments
-	valid := ok && r.accepts(j.Input) && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.project(r, g.Account) == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
+	valid := ok && r.accepts(j.Input) && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.project(s, r, g.Account) == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
 	result := Result{ID: id, Status: "DENIED"}
 	if valid {
 		tag, e := a.DB.Exec(ctx, `UPDATE calls SET status='DISPATCHING',due=now()+interval '30 seconds' WHERE id=$1 AND status='LEASED' AND fence=$2 AND expires>now() AND due>now()`, id, fence)

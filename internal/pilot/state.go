@@ -44,20 +44,25 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
-	grantIndex map[string]map[string]Subscription
-	evaluator  PolicyEvaluator
-	PolicyID   string
-	Policies   map[string]PolicyVersion
-	Version    int
-	Systems    map[string]System
-	Devices    map[string]Device
-	Releases   map[string]Release
-	Canaries   map[string]map[string]string `json:"canaries,omitempty"`
-	Active     map[string]string
-	Grants     map[string]Subscription
-	Blocked    map[string]bool
+	Online          map[string]AccountBinding `json:"online,omitempty"`
+	PendingAccounts map[string]accountRequest `json:"pendingAccounts,omitempty"`
+	Retired         map[string][]string       `json:"retired,omitempty"`
+	grantIndex      map[string]map[string]Subscription
+	evaluator       PolicyEvaluator
+	PolicyID        string
+	Policies        map[string]PolicyVersion
+	Version         int
+	Systems         map[string]System
+	Devices         map[string]Device
+	Releases        map[string]Release
+	Canaries        map[string]map[string]string `json:"canaries,omitempty"`
+	Active          map[string]string
+	Grants          map[string]Subscription
+	Blocked         map[string]bool
 }
 type Command struct {
+	Binding                                          AccountBinding
+	probed                                           string
 	Policy                                           Policy
 	Organization                                     string
 	Action, ID, Reason, PublicKey, Proof, Invitation string
@@ -68,6 +73,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	CredentialDir                                   string
 	rest                                            map[string]*restProfile
 	snapshot                                        atomic.Pointer[snapshot]
 	pendingRead                                     atomic.Pointer[snapshotRead]
@@ -164,6 +170,11 @@ func (a *App) state(ctx context.Context) (s State, e error) {
 	return
 }
 func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
+	if c.Action == "accountApprove" {
+		if err := a.probeChange(ctx, actor, &c); err != nil {
+			return nil, err
+		}
+	}
 	tx, e := a.DB.Begin(ctx)
 	if e != nil {
 		return nil, unavailable
@@ -195,6 +206,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 }
 
 var roles = map[string]string{
+	"accountStage": "operator", "accountApprove": "reviewer", "accountReject": "reviewer",
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
 	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator", "canary": "operator",
 	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
@@ -214,6 +226,10 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 	g := s.Grants[id]
 	out := M{"id": id}
 	switch c.Action {
+	case "accountStage", "accountApprove", "accountReject":
+		if err := a.accountChange(s, u, c); err != nil {
+			return nil, err
+		}
 	case "policyDraft":
 		if s.Policies == nil {
 			s.Policies = map[string]PolicyVersion{}
@@ -350,7 +366,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		prefix, value, ok := strings.Cut(id, "/")
 		if prefix == "account" {
 			sys, name, found := strings.Cut(value, "/")
-			if !found || a.rest[sys].member(name) == nil {
+			if !found || a.member(*s, sys, name) == nil {
 				return nil, invalid
 			}
 		} else if !ok || value == "" || !map[string]bool{"device": true, "system": true, "service": true, "tool": true}[prefix] {
@@ -385,7 +401,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
 		if rel.Contract != nil {
-			p := a.rest[rel.System].member(x.Account)
+			p := a.member(*s, rel.System, x.Account)
 			if p == nil || x.Account != p.Account || s.Blocked[accountKey(rel.System, x.Account)] {
 				return nil, denied
 			}

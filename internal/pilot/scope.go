@@ -31,6 +31,8 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 		return s.Releases[c.Grant.Release].System == scope
 	case "grant", "refuse", "revoke", "withdraw":
 		return s.Releases[s.Grants[c.ID].Release].System == scope
+	case "accountStage", "accountApprove", "accountReject":
+		return strings.HasPrefix(c.ID, accountKey(scope, ""))
 	case "block", "unblock":
 		return c.ID == "system/"+scope || strings.HasPrefix(c.ID, accountKey(scope, ""))
 	}
@@ -40,6 +42,16 @@ func (a *App) filter(s *State, u Actor) {
 	scope := a.scope(u)
 	if scope == "" {
 		return
+	}
+	for id, b := range s.Online {
+		if b.System != scope {
+			delete(s.Online, id)
+		}
+	}
+	for id, v := range s.PendingAccounts {
+		if v.Binding.System != scope {
+			delete(s.PendingAccounts, id)
+		}
 	}
 	for k := range s.Systems {
 		if k != scope {

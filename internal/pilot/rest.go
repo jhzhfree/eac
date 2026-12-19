@@ -20,6 +20,7 @@ type businessAccount struct {
 	Write, Disabled          bool
 }
 type restProfile struct {
+	binding                                                               *AccountBinding
 	Zone                                                                  string                     `json:"zone,omitempty"`
 	Accounts                                                              map[string]businessAccount `json:"accounts,omitempty"`
 	Approval                                                              []string                   `json:"approval,omitempty"`
@@ -135,11 +136,11 @@ func (p *restProfile) member(name string) *restProfile {
 	}
 	return m
 }
-func (a *App) project(r Release, account string) string {
+func (a *App) project(s State, r Release, account string) string {
 	if r.Contract == nil {
 		return a.Accounts[account].Project
 	}
-	if p := a.rest[r.System].member(account); p != nil {
+	if p := a.member(s, r.System, account); p != nil {
 		return p.Project
 	}
 	return ""
@@ -180,19 +181,14 @@ func (a *App) restRevision(m Manifest, x System) string {
 	if _, ok := p.Routes[m.Contract.Method+" "+m.Contract.Path]; !ok || m.Operation != "list" && !p.backend.Writes {
 		return ""
 	}
-	for _, member := range p.members {
-		if !member.Disabled && (m.Operation == "list" || member.writes()) {
-			if x.Zone != a.Backend.Zone {
-				b, ok := a.Hub.Route(x.Zone)
-				if !ok || b.Environment != x.Environment {
-					return ""
-				}
-				return digest([]any{m, x, p.fingerprint(), b})
-			}
-			return digest([]any{m, x, p.fingerprint()})
+	if x.Zone != a.Backend.Zone {
+		b, ok := a.Hub.Route(x.Zone)
+		if !ok || b.Environment != x.Environment {
+			return ""
 		}
+		return digest([]any{m, x, p.fingerprint(), b})
 	}
-	return ""
+	return digest([]any{m, x, p.fingerprint()})
 }
 func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string) (*http.Response, error) {
 	if p.secret == "" || p.Disabled {
@@ -249,8 +245,11 @@ func (p *restProfile) probe(ctx context.Context) error {
 	resp.Body.Close()
 	return nil
 }
-func (a *App) executeREST(ctx context.Context, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
-	p := a.rest[r.System].member(account)
+func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
+	p, err := a.resolve(p)
+	if err != nil {
+		return nil, 0, err
+	}
 	s := r.Contract
 	if p == nil || account != p.Account || !valid(who, id) || s == nil {
 		return nil, 0, denied

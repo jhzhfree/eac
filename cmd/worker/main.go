@@ -16,7 +16,7 @@ import (
 
 func main() {
 	b := &pilot.Backend{Endpoint: os.Getenv("BACKEND"), Environment: os.Getenv("ENVIRONMENT"), Zone: os.Getenv("ZONE"), Network: os.Getenv("NETWORK"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
-	a := pilot.App{Backend: b}
+	a := pilot.App{CredentialDir: os.Getenv("REST_CREDENTIAL_DIR"), Backend: b}
 	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "") && (b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0) {
 		log.Fatal("invalid worker profile")
 	}
