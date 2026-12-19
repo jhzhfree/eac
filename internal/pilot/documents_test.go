@@ -6,6 +6,7 @@ import (
 	"github.com/jhzhfree/eac/internal/iam"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,5 +147,49 @@ func TestRemoteDrift(t *testing.T) {
 				t.Fatal("active drift")
 			}
 		}
+	}
+}
+
+func TestRemoteYAML(t *testing.T) {
+	a := App{Backend: &Backend{Zone: "branch", Environment: "test", Writes: true}}
+	read := func(name string) string {
+		v, e := os.ReadFile("../../examples/assets/" + name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(v)
+	}
+	if e := a.RegisterREST(read("branch.json"), `{"assetKey":"`+iam.ID()+`","branchKey":"`+iam.ID()+`"}`); e != nil {
+		t.Fatal(e)
+	}
+	if e := a.RegisterDocuments(`{"source":{"system":"assets","endpoint":"https://docs.example","network":"10.0.0.0/8","path":"/api","operations":["maintain"],"references":{"models.yaml":"/models"}}}`); e != nil {
+		t.Fatal(e)
+	}
+	root, models := read("combined.yaml"), read("models.yaml")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api":
+			w.Write([]byte(root))
+		case "/models":
+			w.Write([]byte(models))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	d := a.documents["source"]
+	d.backend.Endpoint = srv.URL
+	d.backend.client.Transport = srv.Client().Transport
+	in := importRequest{Dynamic: true, System: "assets", Service: "inventory", OperationID: "maintain"}
+	if e := d.fetch(t.Context(), &in); e != nil {
+		t.Fatal(e)
+	}
+	m, e := parseDocument(in)
+	if e != nil || m.Contract == nil {
+		t.Fatal(e)
+	}
+	m.Remote, m.OriginPin = "source", digest(d)
+	if e = a.verifyDocument(t.Context(), Release{Manifest: m}); e != nil {
+		t.Fatal(e)
 	}
 }

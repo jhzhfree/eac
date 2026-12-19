@@ -141,7 +141,7 @@ func (a *App) accountChange(s *State, u Actor, c Command, now time.Time) error {
 			if s.Retired == nil {
 				s.Retired = map[string][]string{}
 			}
-			if prev, ok := s.Online[id]; ok {
+			if prev, ok := s.Online[id]; ok && prev.Version != b.Version {
 				s.Retired[id] = append(s.Retired[id], prev.Version)
 			}
 			s.Online[id] = b
@@ -199,7 +199,7 @@ func (a *App) accountChange(s *State, u Actor, c Command, now time.Time) error {
 		}
 	}
 	if old, ok := s.Online[id]; ok {
-		if old.Version == b.Version || kvNumber(old.Version) > 0 && kvNumber(b.Version) > 0 && kvNumber(b.Version) <= kvNumber(old.Version) {
+		if old.Version == b.Version && old.AutoRotate == b.AutoRotate || kvNumber(b.Version) > 0 && kvNumber(b.Version) < kvNumber(old.Version) {
 			return conflict
 		}
 		old.Version = b.Version

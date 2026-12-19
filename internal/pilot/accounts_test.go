@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,8 +61,13 @@ func TestOnlineRotation(t *testing.T) {
 			a.rest["assets"].Endpoint = server.URL
 			executor.rest["assets"].backend.client = server.Client()
 			executor.CredentialDir = t.TempDir()
+			var bad atomic.Bool
+			bad.Store(true)
 			mockBao(t, executor, func(w http.ResponseWriter, r *http.Request) {
 				v, key := 2, first
+				if bad.Load() {
+					key = iam.ID()
+				}
 				if r.URL.Query().Get("version") == "1" {
 					v, key = 1, second
 				}
@@ -172,6 +178,11 @@ func TestOnlineRotation(t *testing.T) {
 			}
 			read("second")
 			id := "account/assets/branchUser"
+			if e := a.rotateKV(ctx, id, managed); e == nil {
+				t.Fatal("failed probe promoted")
+			}
+			read("second")
+			bad.Store(false)
 			if e := a.rotateKV(ctx, id, managed); e != nil {
 				t.Fatal(e)
 			}
@@ -182,6 +193,23 @@ func TestOnlineRotation(t *testing.T) {
 			got, e := a.state(ctx)
 			if e != nil || got.Online[id].Version != "bao:2" || got.Version != version+1 {
 				t.Fatal("rotation")
+			}
+			version++
+			managed = got.Online[id]
+			managed.AutoRotate = false
+			stage(managed)
+			if e := approve(); e != nil {
+				t.Fatal(e)
+			}
+			read("first")
+			got, e = a.state(ctx)
+			if e != nil || got.Online[id] != managed || canRotate(got, id, managed) {
+				t.Fatal("opt out")
+			}
+			managed.AutoRotate = true
+			stage(managed)
+			if e := approve(); e != nil {
+				t.Fatal(e)
 			}
 		})
 	}
