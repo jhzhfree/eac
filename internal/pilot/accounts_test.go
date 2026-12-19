@@ -60,6 +60,13 @@ func TestOnlineRotation(t *testing.T) {
 			a.rest["assets"].Endpoint = server.URL
 			executor.rest["assets"].backend.client = server.Client()
 			executor.CredentialDir = t.TempDir()
+			mockBao(t, executor, func(w http.ResponseWriter, r *http.Request) {
+				v, key := 2, first
+				if r.URL.Query().Get("version") == "1" {
+					v, key = 1, second
+				}
+				write(w, 200, M{"data": M{"metadata": M{"version": v}, "data": credentialDocument{System: "assets", Auth: "apiKey", Project: "east", Environment: "test", Zone: zone, Endpoint: server.URL, Name: "branchUser", Secret: key}}})
+			})
 			if executor != a {
 				startWorker(t, a, executor)
 			}
@@ -156,6 +163,26 @@ func TestOnlineRotation(t *testing.T) {
 				t.Fatal(err)
 			}
 			read("")
+			managed := two
+			managed.Version = "bao:1"
+			managed.AutoRotate = true
+			stage(managed)
+			if e := approve(); e != nil {
+				t.Fatal(e)
+			}
+			read("second")
+			id := "account/assets/branchUser"
+			if e := a.rotateKV(ctx, id, managed); e != nil {
+				t.Fatal(e)
+			}
+			read("first")
+			if e := a.rotateKV(ctx, id, managed); e != conflict {
+				t.Fatal("stale", e)
+			}
+			got, e := a.state(ctx)
+			if e != nil || got.Online[id].Version != "bao:2" || got.Version != version+1 {
+				t.Fatal("rotation")
+			}
 		})
 	}
 }

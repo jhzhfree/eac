@@ -93,6 +93,9 @@ func (a *App) remoteREST(ctx context.Context, payload restTask, p *restProfile, 
 	if mode == "probe" {
 		return nil, 0, nil
 	}
+	if mode == "rotateCheck" {
+		return nil, int64(res.CredentialVersion), nil
+	}
 	spec := payload.Manifest.Contract
 	if !spec.ValidRecords(res.Records) || spec.Method == "GET" && res.ReceiptID != 0 || spec.Method != "GET" && (res.ReceiptID <= 0 || res.ReceiptID > 9007199254740991) {
 		return nil, 0, downstream
@@ -125,9 +128,13 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 	if p == nil || p.Project != t.Project || p.backend.Zone != t.Zone {
 		return zone.Result{}, denied
 	}
-	if t.Operation == "probe" {
+	if t.Operation == "probe" || t.Operation == "rotateCheck" {
 		if t.Revision != profile.fingerprint() || t.Who != "" || job.Arguments != nil || m.Contract != nil {
 			return zone.Result{}, denied
+		}
+		if t.Operation == "rotateCheck" {
+			n, e := a.latest(ctx, p)
+			return zone.Result{CredentialVersion: n}, e
 		}
 		member, e := a.resolve(ctx, p)
 		if e != nil {

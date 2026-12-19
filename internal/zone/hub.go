@@ -49,9 +49,10 @@ type signed struct {
 
 // Result carries one bounded, projected business response.
 type Result struct {
-	Items     []ticket.Item    `json:"items,omitempty"`
-	Records   []map[string]any `json:"records,omitempty"`
-	ReceiptID int64            `json:"receiptId,omitempty"`
+	Items             []ticket.Item    `json:"items,omitempty"`
+	Records           []map[string]any `json:"records,omitempty"`
+	CredentialVersion int              `json:"credentialVersion,omitempty"`
+	ReceiptID         int64            `json:"receiptId,omitempty"`
 }
 type receipt struct {
 	Result

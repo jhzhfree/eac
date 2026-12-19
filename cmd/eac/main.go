@@ -157,7 +157,10 @@ func main() {
 		defer close(exited)
 		finished := make(chan struct{})
 		go func() { defer close(finished); a.RunLeaseCleanup(ctxWorker) }()
+		maintained := make(chan struct{})
+		go func() { defer close(maintained); a.RunMaintenance(ctxWorker) }()
 		a.RunJobs(ctxWorker)
+		<-maintained
 		<-finished
 	}()
 	public := ticket.Server(a.Handler("/web"))

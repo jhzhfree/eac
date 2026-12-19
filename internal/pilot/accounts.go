@@ -17,12 +17,13 @@ import (
 // AccountBinding contains only metadata. The version pins the complete
 // provider document, including its target, to prevent in-place substitution.
 type AccountBinding struct {
-	System  string `json:"system"`
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	Auth    string `json:"auth"`
-	Write   bool   `json:"write"`
-	Version string `json:"version"`
+	System     string `json:"system"`
+	Name       string `json:"name"`
+	Project    string `json:"project"`
+	Auth       string `json:"auth"`
+	Write      bool   `json:"write"`
+	Version    string `json:"version"`
+	AutoRotate bool   `json:"autoRotate,omitempty"`
 }
 type accountRequest struct {
 	Expires   int64          `json:"expires"`
@@ -34,7 +35,7 @@ type accountRequest struct {
 var keyVersion = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func (b AccountBinding) valid() bool {
-	return valid(b.System, b.Name, b.Project) && (keyVersion.MatchString(b.Version) || baoVersion.MatchString(b.Version) || dynamicVersion.MatchString(b.Version)) && (b.Auth == "bearer" || b.Auth == "apiKey")
+	return (!b.AutoRotate || baoVersion.MatchString(b.Version)) && valid(b.System, b.Name, b.Project) && (keyVersion.MatchString(b.Version) || baoVersion.MatchString(b.Version) || dynamicVersion.MatchString(b.Version)) && (b.Auth == "bearer" || b.Auth == "apiKey")
 }
 func (p *restProfile) bind(b AccountBinding) *restProfile {
 	if p == nil || !b.valid() || b.Write && !p.backend.Writes {
@@ -190,11 +191,19 @@ func (a *App) accountChange(s *State, u Actor, c Command, now time.Time) error {
 	if len(names) > 32 || slices.Contains(s.Retired[id], b.Version) {
 		return conflict
 	}
+	if n := kvNumber(b.Version); n > 0 {
+		for _, prior := range s.Retired[id] {
+			if kvNumber(prior) >= n {
+				return conflict
+			}
+		}
+	}
 	if old, ok := s.Online[id]; ok {
-		if old.Version == b.Version {
+		if old.Version == b.Version || kvNumber(old.Version) > 0 && kvNumber(b.Version) > 0 && kvNumber(b.Version) <= kvNumber(old.Version) {
 			return conflict
 		}
 		old.Version = b.Version
+		old.AutoRotate = b.AutoRotate
 		if old != b {
 			return denied
 		}
