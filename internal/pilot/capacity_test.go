@@ -122,12 +122,12 @@ func TestReplicaTraffic(t *testing.T) {
 	if network {
 		probeNodes(t, &client, servers)
 	}
-	call := func(ctx context.Context, i int, path, body string, stages *stageTimes) (int, []byte, time.Duration) {
+	call := func(ctx context.Context, i, replica int, path, body string, stages *stageTimes) (int, []byte, time.Duration) {
 		method := "GET"
 		if body != "" {
 			method = "POST"
 		}
-		req, _ := http.NewRequestWithContext(ctx, method, servers[i%3]+path, bytes.NewBufferString(body))
+		req, _ := http.NewRequestWithContext(ctx, method, servers[replica]+path, bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+keys[i%len(keys)])
 		res, e := client.Do(req)
@@ -145,10 +145,10 @@ func TestReplicaTraffic(t *testing.T) {
 		ns, _ := strconv.ParseInt(res.Trailer.Get("X-Platform-Ns"), 10, 64)
 		return res.StatusCode, data, time.Duration(ns)
 	}
-	if status, data, _ := call(ctx, 0, "/v1/catalog/desk?limit=1&page=1", "", nil); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
+	if status, data, _ := call(ctx, 0, 0, "/v1/catalog/desk?limit=1&page=1", "", nil); status != 200 || !bytes.Contains(data, []byte(`"name":"list"`)) {
 		t.Fatal("catalog page", status)
 	}
-	if status, _, _ := call(ctx, 0, "/v1/catalog/desk?limit=201", "", nil); status != 400 {
+	if status, _, _ := call(ctx, 0, 0, "/v1/catalog/desk?limit=201", "", nil); status != 400 {
 		t.Fatal("pagination bound")
 	}
 	var wg sync.WaitGroup
@@ -206,6 +206,10 @@ func TestReplicaTraffic(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
+		spill := os.Getenv("EAC_SPILLOVER") == "1"
+		if spill && pacer == nil {
+			t.Fatal("spillover requires pacing")
+		}
 		successes := 0
 		for phase, seconds := range []int{duration("EAC_WARM_SECONDS", 2), duration("EAC_RUN_SECONDS", 10)} {
 			count := seconds * rps
@@ -221,10 +225,10 @@ func TestReplicaTraffic(t *testing.T) {
 				}
 			}
 			t.Logf("phase=%d shared=%v slot_limit=%d", phase, pacer == nil, cap(slots[0]))
-			var blocked atomic.Int64
+			var blocked, diverted atomic.Int64
 			start := time.Now()
 			lanes := 1
-			if pacer != nil {
+			if pacer != nil && !spill {
 				lanes = len(servers)
 			}
 			produce(lanes, func(first, stride int) {
@@ -236,26 +240,27 @@ func TestReplicaTraffic(t *testing.T) {
 					due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
 					time.Sleep(time.Until(clock.target(due)))
 					clock.sent(time.Now())
-					sem := slots[i%len(slots)]
-					// Raw mode retains the original immediate drop. The paced
-					// producer holds at most one pending admission per replica.
+					replica := i % len(slots)
 					select {
-					case sem <- struct{}{}:
+					case slots[replica] <- struct{}{}:
 					default:
 						blocked.Add(1)
 						if pacer == nil {
 							continue
 						}
 						budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
-						select {
-						case sem <- struct{}{}:
-							cancel()
-						case <-budget.Done():
-							cancel()
+						chosen := waitReplica(budget, slots, replica, spill)
+						cancel()
+						if chosen < 0 {
 							samples[i].status = -3
 							continue
 						}
+						if chosen != replica {
+							diverted.Add(1)
+						}
+						replica = chosen
 					}
+					sem := slots[replica]
 					if pacer != nil {
 						budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
 						err := pacer.Wait(budget)
@@ -274,7 +279,7 @@ func TestReplicaTraffic(t *testing.T) {
 						late := time.Since(due)
 						reqCtx, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
 						defer cancel()
-						status, data, platform := call(reqCtx, i, "/v1/call/desk/list", "{}", &stages)
+						status, data, platform := call(reqCtx, i, replica, "/v1/call/desk/list", "{}", &stages)
 						stages[launchStage] = late
 						elapsed := time.Since(due)
 						if status == 200 {
@@ -288,7 +293,7 @@ func TestReplicaTraffic(t *testing.T) {
 				}
 			})
 			wg.Wait()
-			t.Logf("phase=%d active_limit_hits=%d", phase, blocked.Load())
+			t.Logf("phase=%d active_limit_hits=%d spill=%v diverted=%d", phase, blocked.Load(), spill, diverted.Load())
 			latencies := make([]time.Duration, 0, count)
 			platforms := make([]time.Duration, 0, count)
 			fail := map[int]int{}
@@ -425,4 +430,42 @@ func TestIndependentProducers(t *testing.T) {
 
 func above(sorted []time.Duration, threshold time.Duration) int {
 	return len(sorted) - sort.Search(len(sorted), func(i int) bool { return sorted[i] > threshold })
+}
+
+// Only a scheduled read that has not yet sent any bytes may change replicas.
+// A single producer preserves global plan order when spillover is enabled.
+func waitReplica(ctx context.Context, slots []chan struct{}, preferred int, spill bool) int {
+	if ctx.Err() != nil {
+		return -1
+	}
+	var next, other chan struct{}
+	if spill {
+		next, other = slots[(preferred+1)%3], slots[(preferred+2)%3]
+	}
+	select {
+	case slots[preferred] <- struct{}{}:
+		return preferred
+	case next <- struct{}{}:
+		return (preferred + 1) % 3
+	case other <- struct{}{}:
+		return (preferred + 2) % 3
+	case <-ctx.Done():
+		return -1
+	}
+}
+
+func TestReadSpillover(t *testing.T) {
+	s := []chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)}
+	s[0] <- struct{}{}
+	s[2] <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if waitReplica(ctx, s, 0, true) != 1 || len(s[1]) != 1 {
+		t.Fatal("did not take only free position")
+	}
+	cancel()
+	<-s[2]
+	if waitReplica(ctx, s, 0, true) != -1 || len(s[2]) != 0 {
+		t.Fatal("admitted expired call")
+	}
 }

@@ -89,7 +89,7 @@ echo "rolling_pace=${EAC_PACE:-0}"
 rc=0
 docker run --rm --network "$id" --name "$id-load" -v "$root/bench:/bench:ro" \
     -e EAC_TEST_DATABASE -e EAC_TEST_REDIS -e EAC_CAPACITY=1 -e EAC_WARM_SECONDS -e EAC_RUN_SECONDS \
-    -e EAC_RPS -e EAC_CATCHUP_RPS -e EAC_PACE -e GOMAXPROCS=1 -e GOGC=200 "$@" -test.timeout=130m -test.v \
+    -e EAC_RPS -e EAC_CATCHUP_RPS -e EAC_PACE -e EAC_SPILLOVER -e GOMAXPROCS=1 -e GOGC=200 "$@" -test.timeout=130m -test.v \
     -test.run '^(TestReplicaTraffic|TestSnapshotQueue)$' || rc=$?
 sql -c "SELECT wal_write,wal_sync,wal_write_time,wal_sync_time FROM pg_stat_wal"
 sql -c "SELECT num_timed,num_requested,write_time,sync_time,buffers_written FROM pg_stat_checkpointer"

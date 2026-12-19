@@ -145,6 +145,7 @@ def capacity(remote: bool, folder: Path):
             if role == "load":
                 test = "TestReplicaTraffic"
                 env.update(EAC_CAPACITY="1", EAC_NETWORK_BENCH="1", EAC_PACE="1", EAC_RPS="300",
+                           EAC_SPILLOVER=os.getenv("EAC_SPILLOVER", "0"),
                            EAC_WARM_SECONDS=str(warm), EAC_RUN_SECONDS=str(steady))
             else:
                 env["EAC_BENCH_ROLE"] = "mock" if role == "mock" else "gateway"
