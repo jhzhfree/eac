@@ -14,6 +14,9 @@ PY
     driver=$(cat "$root/driver")
     services=$(cat "$root/services")
     echo "driver mask=$driver services mask=$services"
+}
+
+prepare_tls(){
     EAC_BENCH_SCHEMA=test_$(openssl rand -hex 12)
     export EAC_BENCH_SCHEMA
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -x509 -days 1 \

@@ -36,7 +36,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o "$root/bench" ./internal/pilot
 chmod 555 "$root/bench"
-if [ "$network" = 1 ]; then prepare_nodes; fi
+if [ "$network" = 1 ]; then prepare_nodes; prepare_tls; fi
 docker network create --internal "$id" >/dev/null
 docker volume create "$id" >/dev/null
 data="$id:/var/lib/postgresql/data"

@@ -108,3 +108,15 @@ sustained-test:
 .PHONY: distributed-test
 distributed-test:
 	EAC_NETWORK_BENCH=1 sh tests/production/sustained.sh
+
+.PHONY: hosts-smoke hosts-test
+hosts-smoke:
+	sh tests/production/hosts.sh
+hosts-test:
+	sh tests/production/hosts.sh --remote
+
+.PHONY: switchover-test switchover-hosts
+switchover-test switchover-hosts:
+	mkdir -p .pilot
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
+	python3 -B tests/production/switchover.py $(if $(filter switchover-hosts,$@),--remote)
