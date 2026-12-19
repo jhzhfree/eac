@@ -3,7 +3,7 @@ package eac
 import (
 	"context"
 	"errors"
-	"sync"
+
 	"time"
 )
 
@@ -16,7 +16,7 @@ type Window struct {
 // Pacer is a local, concurrency-safe admission control for a shared caller
 // budget. Share one pointer among producers. It never retries a business call.
 type Pacer struct {
-	mu      sync.Mutex
+	turn    chan struct{}
 	windows []Window
 	starts  []time.Time
 	next    int
@@ -36,10 +36,10 @@ func NewPacer(windows ...Window) (*Pacer, error) {
 		}
 		size = max(size, w.Limit)
 	}
-	return &Pacer{windows: append([]Window(nil), windows...), starts: make([]time.Time, size)}, nil
+	return &Pacer{turn: make(chan struct{}, 1), windows: append([]Window(nil), windows...), starts: make([]time.Time, size)}, nil
 }
 
-// reserve is called under the mutex. Denial does not consume a future permit.
+// reserve is called by the current turn holder. Denial does not consume a future permit.
 func (p *Pacer) reserve(now time.Time) time.Duration {
 	var delay time.Duration
 	for _, w := range p.windows {
@@ -62,14 +62,19 @@ func (p *Pacer) Wait(ctx context.Context) error {
 	if p == nil || len(p.starts) == 0 {
 		return errors.New("INVALID_RATE_LIMIT")
 	}
+	// Queue behind one timer owner. Racing every waiter on the same
+	// window boundary lets a busy producer repeatedly overtake others.
+	select {
+	case p.turn <- struct{}{}:
+		defer func() { <-p.turn }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	for {
-		p.mu.Lock()
 		if err := ctx.Err(); err != nil {
-			p.mu.Unlock()
 			return err
 		}
 		delay := p.reserve(time.Now())
-		p.mu.Unlock()
 		if delay == 0 {
 			return nil
 		}

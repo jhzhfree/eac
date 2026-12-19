@@ -305,6 +305,9 @@ func TestReplicaTraffic(t *testing.T) {
 				t.Fatal(fail)
 			}
 			t.Logf("phase=%d requests=%d elapsed=%s p95=%s p99=%s errors=%v", phase, count, time.Since(start), latencies[(len(latencies)*95-1)/100], latencies[(len(latencies)*99-1)/100], fail)
+			t.Logf("phase=%d e2e_p999=%s e2e_p9999=%s e2e_max=%s over_500ms=%d over_1s=%d", phase,
+				latencies[(len(latencies)*999-1)/1000], latencies[(len(latencies)*9999-1)/10000], latencies[len(latencies)-1],
+				above(latencies, 500*time.Millisecond), above(latencies, time.Second))
 			sort.Slice(platforms, func(i, j int) bool { return platforms[i] < platforms[j] })
 			p95 := platforms[(len(platforms)*95-1)/100]
 			t.Logf("platform p95=%s p99=%s", p95, platforms[(len(platforms)*99-1)/100])
@@ -418,4 +421,8 @@ func TestIndependentProducers(t *testing.T) {
 			t.Fatalf("request %d scheduled %d times", i, v)
 		}
 	}
+}
+
+func above(sorted []time.Duration, threshold time.Duration) int {
+	return len(sorted) - sort.Search(len(sorted), func(i int) bool { return sorted[i] > threshold })
 }

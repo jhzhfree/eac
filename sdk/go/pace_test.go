@@ -42,3 +42,19 @@ func TestPacerCancellation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPacerQueuedCancellation(t *testing.T) {
+	p, _ := NewPacer(Window{time.Hour, 1})
+	p.turn <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := p.Wait(ctx); err != context.DeadlineExceeded {
+		t.Fatal(err)
+	}
+	<-p.turn
+	next, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := p.Wait(next); err != nil {
+		t.Fatal(err)
+	}
+}
