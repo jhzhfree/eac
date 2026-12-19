@@ -320,6 +320,11 @@ const labels: Record<string, string> = {
   业务回执: "Receipt",
   本次参数: "Submitted parameters",
   取消任务: "Cancel job",
+  联邦回执查询次数: "Federated receipt attempts",
+  正在核对联邦回执: "Checking federated receipt",
+  下次自动核对: "Next automatic check",
+  "自动核对已暂停，请人工核实":
+    "Automatic checks paused. Verify the receipt manually.",
   核对回执: "Reconcile",
   没有任务: "No jobs",
   提交决定后仍会重新核验权限: "Authorization is checked again before execution",

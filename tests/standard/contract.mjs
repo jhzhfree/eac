@@ -38,10 +38,36 @@ try {
     const commands = [];
     let unread = true;
     let held = false;
+    let confirmed = false;
     await page.route("**/*", (route) => {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/jobs"))
+                return route.fulfill({
+                    json: [
+                        {
+                            id: "inv-mcp",
+                            tool: "inventory/adjust",
+                            instance: "agent",
+                            risk: "R2",
+                            receiptAttempts: 2,
+                            receiptNext: null,
+                            receipt: confirmed ? 72 : 0,
+                            status: confirmed ? "SUCCESS" : "UNKNOWN",
+                            digest: "hash",
+                            expires: new Date().toISOString(),
+                        },
+                    ],
+                });
+            if (path.endsWith("/decisions")) {
+                const q = req.postDataJSON();
+                assert.equal(q.ID, "inv-mcp");
+                assert.equal(q.Action, "reconcile");
+                assert.equal(q.Digest, "hash");
+                confirmed = true;
+                return route.fulfill({ json: { status: "SUCCESS" } });
+            }
             if (path.endsWith("/federations")) {
                 assert.deepEqual(req.postDataJSON(), { source: "adjust" });
                 return route.fulfill({
@@ -513,6 +539,12 @@ try {
     page.on("dialog", (d) =>
         d.accept(d.type() === "prompt" ? "fixed" : undefined),
     );
+    await click("Approvals & jobs");
+    await page.getByText(/Federated receipt attempts 2/).waitFor();
+    await page.getByText(/Automatic checks paused/).waitFor();
+    await click("Reconcile");
+    await page.getByText(/Receipt 72/).waitFor();
+    await page.reload();
     await page.getByText("Review policy management").click();
     await page.getByLabel("Policy change reason").fill("INC-23");
     await Promise.all([

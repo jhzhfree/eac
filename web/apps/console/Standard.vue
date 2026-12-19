@@ -29,6 +29,9 @@ type Job = {
   title?: string;
   arguments?: Record<string, unknown>;
   receipt: number;
+  receiptAttempts?: number;
+  receiptNext?: string | null;
+  receiptLease?: string | null;
   status: string;
 };
 type Entry = {
@@ -386,6 +389,18 @@ function tools(mode: string) {
       <p>
         {{ t("目标范围") }} {{ j.project }} / {{ j.account }} ·
         {{ t("业务回执") }} {{ j.receipt || "—" }}
+      </p>
+      <p v-if="j.status === 'UNKNOWN' && j.receiptAttempts !== undefined">
+        {{ t("联邦回执查询次数") }} {{ j.receiptAttempts }} ·
+        <template
+          v-if="j.receiptLease && Date.parse(j.receiptLease) > Date.now()"
+          >{{ t("正在核对联邦回执") }}</template
+        >
+        <template v-else-if="j.receiptNext"
+          >{{ t("下次自动核对") }}
+          {{ new Date(j.receiptNext).toLocaleString() }}</template
+        >
+        <strong v-else>{{ t("自动核对已暂停，请人工核实") }}</strong>
       </p>
       <p>{{ t("到期时间") }} {{ new Date(j.expires).toLocaleString() }}</p>
       <pre v-if="j.arguments">{{ JSON.stringify(j.arguments, null, 2) }}</pre>
