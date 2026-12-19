@@ -25,7 +25,17 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 		return c.System.Code == scope
 	case "candidate":
 		return c.Manifest.System == scope
-	case "approve", "reject", "activate", "canary", "batchReapprove", "batchRefuse":
+	case "batchReapprove", "batchRefuse":
+		if c.Targets == nil {
+			return s.Releases[c.ID].System == scope
+		}
+		for _, rev := range c.Targets {
+			if s.Releases[rev].System != scope {
+				return false
+			}
+		}
+		return true
+	case "approve", "reject", "activate", "canary":
 		return s.Releases[c.ID].System == scope
 	case "delegate", "subscribe":
 		return s.Releases[c.Grant.Release].System == scope

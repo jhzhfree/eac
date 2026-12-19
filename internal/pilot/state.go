@@ -66,7 +66,8 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
-	IDs                                              []string `json:"ids,omitempty"`
+	Targets                                          map[string]string `json:"targets,omitempty"`
+	IDs                                              []string          `json:"ids,omitempty"`
 	imported                                         bool
 	Binding                                          AccountBinding
 	probed                                           string
@@ -226,7 +227,12 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 	if c.Action == "batchReapprove" || c.Action == "batchRefuse" {
 		detail["subscriptions"] = c.IDs
 		detail["count"] = len(c.IDs)
-		detail["revision"] = c.ID
+		if c.Targets != nil {
+			detail["targets"] = c.Targets
+			c.ID = "batch/" + digest(c.Targets)
+		} else {
+			detail["revision"] = c.ID
+		}
 	}
 	if sub := s.Grants[c.ID]; sub.ReviewOf != "" {
 		detail["reviewOf"] = sub.ReviewOf

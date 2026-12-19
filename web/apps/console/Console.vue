@@ -169,28 +169,37 @@ const data = ref<Snapshot>(),
   role = computed(() => data.value?.actor.Role);
 const generation = ref(0);
 const selectedReviews = ref<string[]>([]);
-const batchTarget = computed(
-  () => s.value?.Grants[selectedReviews.value[0] ?? ""]?.Release ?? "",
+const reviewTargets = computed(() =>
+  Object.fromEntries(
+    selectedReviews.value.map((id) => [id, s.value?.Grants[id]?.Release ?? ""]),
+  ),
 );
+const revisions = computed(() => [
+  ...new Set(Object.values(reviewTargets.value)),
+]);
 function reviewBatch(action: string) {
+  const ids = [...selectedReviews.value];
+  const targets = reviewTargets.value;
+  const groups = revisions.value;
   if (
-    !batchTarget.value ||
-    !selectedReviews.value.length ||
+    !ids.length ||
+    groups.includes("") ||
+    groups.length > 8 ||
     !reason.value.trim()
   )
     return;
-  const ids = [...selectedReviews.value];
   if (
-    confirm(
+    !confirm(
       t(action === "batchReapprove" ? "批量批准" : "批量拒绝") +
         " · " +
         ids.length +
-        " · " +
-        batchTarget.value +
-        "？",
+        "\n" +
+        groups.join("\n"),
     )
   )
-    command(action, batchTarget.value, { ids });
+    return;
+  if (groups.length === 1) command(action, groups[0], { ids });
+  else command(action, "", { ids, targets });
 }
 const page = ref("工作台"),
   token = ref(""),
@@ -1178,7 +1187,13 @@ onMounted(() => {
         <article v-if="role === 'reviewer' && selectedReviews.length">
           <b>{{ t("已选复审申请") }} · {{ selectedReviews.length }} / 50</b>
           <p>
-            {{ t("目标修订") }} <code>{{ batchTarget }}</code>
+            {{ t("目标修订") }} {{ revisions.length }} / 8
+            <span v-for="rev in revisions" :key="rev"
+              ><br /><code>{{ rev }}</code> ×
+              {{
+                selectedReviews.filter((id) => reviewTargets[id] === rev).length
+              }}</span
+            >
           </p>
           <button
             :disabled="busy || !reason.trim()"
@@ -1207,7 +1222,7 @@ onMounted(() => {
               :disabled="
                 busy ||
                 g.Author === data.actor.ID ||
-                (!!batchTarget && batchTarget !== g.Release) ||
+                (revisions.length >= 8 && !revisions.includes(g.Release)) ||
                 (selectedReviews.length >= 50 && !selectedReviews.includes(id))
               "
             />

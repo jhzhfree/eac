@@ -142,10 +142,17 @@ func (s *State) revokeSuccessors(id string) {
 	}
 }
 
-// A batch is pinned to one target revision. Evaluate on a copy so conflicts
+func (c Command) targetRevision(id string) string {
+	if c.Targets == nil {
+		return c.ID
+	}
+	return c.Targets[id]
+}
+
+// Pin each subscription to an explicit revision. Evaluate on a copy so conflicts
 // between selected grants are detected before any approval is published.
 func (a *App) batch(s *State, u Actor, c Command, now time.Time) (M, error) {
-	if len(c.IDs) == 0 || len(c.IDs) > 50 || s.Releases[c.ID].Contract == nil {
+	if len(c.IDs) == 0 || len(c.IDs) > 50 || c.Targets != nil && (c.ID != "" || len(c.Targets) != len(c.IDs)) {
 		return nil, invalid
 	}
 	copyState := *s
@@ -155,18 +162,27 @@ func (a *App) batch(s *State, u Actor, c Command, now time.Time) (M, error) {
 		action = "refuse"
 	}
 	seen := map[string]bool{}
+	revisions := map[string]bool{}
 	for _, id := range c.IDs {
 		if id == "" || seen[id] {
 			return nil, invalid
 		}
 		seen[id] = true
+		rev := c.targetRevision(id)
+		revisions[rev] = true
+		if rev == "" || len(revisions) > 8 || s.Releases[rev].Contract == nil {
+			return nil, invalid
+		}
 		g := s.Grants[id]
-		if g.ReviewOf == "" || g.Status != "pending" || g.Release != c.ID {
+		if g.ReviewOf == "" || g.Status != "pending" || g.Release != rev {
 			return nil, denied
 		}
-		if _, e := a.apply(&copyState, u, Command{ID: id, Action: action, Reason: c.Reason, Grant: Grant{Release: c.ID}}, now); e != nil {
+		if _, e := a.apply(&copyState, u, Command{ID: id, Action: action, Reason: c.Reason, Grant: Grant{Release: rev}}, now); e != nil {
 			return nil, e
 		}
+	}
+	if c.Targets != nil && len(revisions) < 2 {
+		return nil, invalid
 	}
 	s.Grants = copyState.Grants
 	return M{"id": c.ID, "count": len(c.IDs)}, nil

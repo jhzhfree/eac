@@ -32,12 +32,15 @@ func TestBatchReview(t *testing.T) {
 	base := makeRelease(assetDoc)
 	next := makeRelease(strings.Replace(assetDoc, "label", "title", 1))
 	s.Active[base.key()] = next.ID
-	for _, id := range []string{"a", "b", "c", "d"} {
+	canary := makeRelease(strings.Replace(assetDoc, "label", "caption", 1))
+	s.Canaries = map[string]map[string]string{base.key(): {"f": canary.ID, "h": canary.ID}}
+	a.Users["local"] = "reviewer@assets"
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		s.Devices[id] = Device{Credential: iam.Credential{PublicKey: "pk", KeyHash: "hash"}}
 		g := Subscription{Grant: Grant{Instance: id, Action: "both", Account: "inventory", Release: base.ID, Expires: time.Now().Unix() + 120}, Status: "superseded", Author: id}
 		s.Grants["prior"+id] = g
 		g.Status = "pending"
-		g.Release = next.ID
+		g.Release = s.route(base.key(), id)
 		g.ReviewOf = "prior" + id
 		s.Grants[id] = g
 	}
@@ -80,5 +83,29 @@ func TestBatchReview(t *testing.T) {
 	var n int
 	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target=$1 AND action IN ('batchReapprove','batchRefuse') AND jsonb_array_length(detail->'subscriptions')=2`, next.ID).Scan(&n) != nil || n != 2 {
 		t.Fatal("audit")
+	}
+	c = Command{Version: 2, Action: "batchReapprove", Reason: "checked both", Targets: map[string]string{"e": next.ID, "f": canary.ID}}
+	run("local", invalid, "e", "e")
+	run("local", invalid, "e", "g")
+	run("outside", denied, "e", "f")
+	run("f", denied, "e", "f")
+	c.ID = next.ID
+	run("local", invalid, "e", "f")
+	c.ID = ""
+	c.Targets["f"] = next.ID
+	run("local", denied, "e", "f")
+	c.Targets["f"] = canary.ID
+	run("local", nil, "e", "f")
+	c.Action = "batchRefuse"
+	c.Targets = map[string]string{"g": next.ID, "h": canary.ID}
+	run("local", conflict, "g", "h")
+	c.Version++
+	run("local", nil, "g", "h")
+	s, e = a.state(ctx)
+	if e != nil || s.Version != 4 || s.Grants["e"].Status != "approved" || s.Grants["f"].Status != "approved" || s.Grants["g"].Status != "refused" || s.Grants["h"].Status != "refused" {
+		t.Fatal("mixed state")
+	}
+	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target LIKE 'batch/%' AND detail->'targets'->>'f'=$1 AND detail->'targets'->>'e'=$2`, canary.ID, next.ID).Scan(&n) != nil || n != 1 {
+		t.Fatal("mixed audit")
 	}
 }

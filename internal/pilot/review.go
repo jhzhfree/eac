@@ -118,8 +118,16 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 		if _, e = a.apply(&s, u, c, time.Now()); e != nil {
 			return e
 		}
-		if r := s.Releases[c.ID]; r.Remote != "" {
-			return a.verifyDocument(ctx, r)
+		cache := map[string]documentSnapshot{}
+		checked := map[string]bool{}
+		for _, id := range c.IDs {
+			r := s.Releases[c.targetRevision(id)]
+			if r.Remote != "" && !checked[r.ID] {
+				if e = a.compareDocument(ctx, r, cache); e != nil {
+					return e
+				}
+				checked[r.ID] = true
+			}
 		}
 		return nil
 	}

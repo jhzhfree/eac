@@ -386,6 +386,21 @@ try {
     assert.equal(commands.at(-1).Action, "batchReapprove");
     assert.equal(commands.at(-1).ID, "new");
     assert.deepEqual(commands.at(-1).ids, ["followup", "second"]);
+    state.state.Releases.gray = { ...state.state.Releases.new, ID: "gray" };
+    state.state.Grants.second.Release = "gray";
+    await page.reload();
+    await click("Subscriptions");
+    await page.getByLabel("Select reapproval · agent").check();
+    await page.getByLabel("Select reapproval · branch").check();
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Approve selection"),
+    ]);
+    assert.equal(commands.at(-1).ID, "");
+    assert.deepEqual(commands.at(-1).targets, {
+        followup: "new",
+        second: "gray",
+    });
     assert.deepEqual(errors, []);
     console.log("PASS: mobile authoring and operation selection");
 } finally {
