@@ -1,0 +1,35 @@
+{
+  "assets": {
+    "endpoint": "https://assets.example",
+    "network": "10.42.0.0/16",
+    "auth": "bearer",
+    "account": "inventory",
+    "project": "ops",
+    "version": "v1",
+    "health": "/health",
+    "secretRef": "assetKey",
+    "idempotent": true,
+    "routes": {
+      "GET /assets/{code}": "",
+      "PATCH /assets/{code}": "/receipts"
+    },
+    "zone": "branch",
+    "readOnly": true,
+    "accounts": {
+      "east": {
+        "auth": "apiKey",
+        "project": "branch",
+        "secretRef": "branchKey",
+        "write": true
+      },
+      "old": {
+        "project": "closed",
+        "secretRef": "oldKey",
+        "disabled": true
+      }
+    },
+    "approval": [
+      "PATCH /assets/{code}"
+    ]
+  }
+}

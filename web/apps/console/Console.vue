@@ -3,12 +3,33 @@ import { t, toggleLanguage, english } from "./i18n";
 import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
+interface Shape {
+  type: string;
+  items?: Shape;
+  properties?: Index<Shape>;
+  required?: string[];
+}
+function sampleValue(node: Shape): unknown {
+  if (node.type === "array" && node.items) return [sampleValue(node.items)];
+  if (node.type === "object")
+    return Object.fromEntries(
+      Object.entries(node.properties ?? {})
+        .filter(([name]) => node.required?.includes(name))
+        .map(([name, field]) => [name, sampleValue(field)]),
+    );
+  return node.type === "boolean"
+    ? true
+    : node.type === "integer"
+      ? 1
+      : "sample";
+}
 interface Contract {
   method: string;
   path: string;
   inputs: Index<{
     type: string;
     constant?: string;
+    schema?: Shape;
     required?: boolean;
     default?: string;
   }>;
@@ -262,7 +283,7 @@ function example(r: Release) {
   const args: Index<unknown> = {};
   for (const [k, f] of Object.entries(r.contract.inputs ?? {})) {
     if (f.constant || !f.required) continue;
-    args[k] = f.type === "boolean" ? true : f.type === "integer" ? 1 : "sample";
+    args[k] = sampleValue(f.schema ?? { type: f.type });
   }
   if (r.contract.method !== "GET") args.key = "unique_key";
   return args;

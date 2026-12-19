@@ -24,8 +24,9 @@ type Spec struct {
 	Many    bool              `json:"many,omitempty"`
 }
 
-// Field maps one scalar to a path segment, query, business header or JSON property.
+// Field maps an input to a path segment, query, business header or JSON property.
 type Field struct {
+	Schema   *Shape `json:"schema,omitempty"`
 	Type     string `json:"type"`
 	In       string `json:"in"`
 	Target   string `json:"target"`
@@ -34,10 +35,11 @@ type Field struct {
 	Constant string `json:"constant,omitempty"`
 }
 
-// Column selects a single scalar from each authorized record.
+// Column selects a projected value from each authorized record.
 type Column struct {
-	Type string `json:"type"`
-	Path string `json:"path"`
+	Schema *Shape `json:"schema,omitempty"`
+	Type   string `json:"type"`
+	Path   string `json:"path"`
 }
 
 // Request contains only the relative target and business values.
@@ -123,7 +125,7 @@ func (s Spec) Validate() error {
 	}
 	seen := map[string]bool{}
 	for n, f := range s.Inputs {
-		if !safe(n) || !scalar(f.Type) || !dotted(f.Target) || f.In != "body" && strings.Contains(f.Target, ".") {
+		if !safe(n) || !fieldType(f.Type, f.Schema) || f.Schema != nil && (f.In != "body" || f.Default != "" || f.Constant != "") || !dotted(f.Target) || f.In != "body" && strings.Contains(f.Target, ".") {
 			return bad
 		}
 		k := f.In + "." + strings.ToLower(f.Target)
@@ -165,7 +167,7 @@ func (s Spec) Validate() error {
 		return bad
 	}
 	for n, c := range s.Outputs {
-		if !safe(n) || !scalar(c.Type) || !dotted(c.Path) {
+		if !safe(n) || !fieldType(c.Type, c.Schema) || !dotted(c.Path) {
 			return bad
 		}
 	}
@@ -191,10 +193,13 @@ func (s Spec) Bind(args object) (Request, error) {
 				continue
 			}
 		}
-		if !value(f.Type, v) {
+		if _, ok := filter(f.Type, f.Schema, v, true); !ok {
 			return Request{}, bad
 		}
-		text := wire(v)
+		text := ""
+		if f.In != "body" {
+			text = wire(v)
+		}
 		if (f.In == "header" || f.In == "path") && !segment.MatchString(text) {
 			return Request{}, bad
 		}
@@ -284,10 +289,11 @@ func (s Spec) Project(raw any, who, project, id string, scope ScopeFields) ([]ob
 		x := object{}
 		for k, c := range s.Outputs {
 			v := at(row, c.Path)
-			if !value(c.Type, v) {
+			clean, ok := filter(c.Type, c.Schema, v, false)
+			if !ok {
 				return nil, 0, bad
 			}
-			x[k] = v
+			x[k] = clean
 		}
 		encoded, _ := json.Marshal(x)
 		remaining -= len(encoded) + 1
@@ -309,7 +315,7 @@ func (s Spec) ValidRecords(rows []object) bool {
 			return false
 		}
 		for name, c := range s.Outputs {
-			if !value(c.Type, row[name]) {
+			if _, ok := filter(c.Type, c.Schema, row[name], true); !ok {
 				return false
 			}
 		}

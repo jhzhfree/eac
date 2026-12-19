@@ -1,0 +1,213 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Asset registry",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/assets/{code}": {
+      "get": {
+        "operationId": "lookup",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "rows"
+                      ],
+                      "properties": {
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "subject",
+                              "project",
+                              "label",
+                              "detail"
+                            ],
+                            "properties": {
+                              "subject": {
+                                "type": "string"
+                              },
+                              "project": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "object",
+                                "required": [
+                                  "parts"
+                                ],
+                                "properties": {
+                                  "parts": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/Line"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "enable",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "change"
+                ],
+                "properties": {
+                  "change": {
+                    "$ref": "#/components/schemas/Change"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "subject",
+                        "project",
+                        "label",
+                        "receiptId",
+                        "requestId",
+                        "detail"
+                      ],
+                      "properties": {
+                        "subject": {
+                          "type": "string"
+                        },
+                        "project": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "receiptId": {
+                          "type": "integer"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "required": [
+                            "parts"
+                          ],
+                          "properties": {
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Line"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Line": {
+        "type": "object",
+        "required": [
+          "label",
+          "quantity"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          }
+        }
+      },
+      "Change": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "parts"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Line"
+            }
+          }
+        }
+      }
+    }
+  }
+}

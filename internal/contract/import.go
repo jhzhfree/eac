@@ -8,17 +8,19 @@ import (
 	"strings"
 )
 
-type shape struct {
-	Type        string
-	Description string
-	Properties  map[string]shape
-	Required    []string
-	Items       *shape
+// Shape describes a bounded JSON subtree. References are resolved at import only.
+type Shape struct {
+	Type        string           `json:"type"`
+	Description string           `json:"description,omitempty"`
+	Properties  map[string]Shape `json:"properties,omitempty"`
+	Required    []string         `json:"required,omitempty"`
+	Items       *Shape           `json:"items,omitempty"`
+	Ref         string           `json:"$ref,omitempty"`
 }
 type content struct {
 	Description string
 	Required    bool
-	Content     map[string]struct{ Schema shape }
+	Content     map[string]struct{ Schema Shape }
 }
 type operation struct {
 	OperationID, Description, Summary string
@@ -27,7 +29,7 @@ type operation struct {
 	Parameters                        []struct {
 		Name, In, Description string
 		Required              bool
-		Schema                shape
+		Schema                Shape
 	}
 	RequestBody *content
 	Responses   map[string]content
@@ -36,12 +38,12 @@ type operation struct {
 var version = regexp.MustCompile("^3[.][01][.][0-9]+$")
 
 // Unique checks object keys before decoding into Go maps. Import mode also
-// rejects references, examples and authority-bearing metadata even in unused paths.
+// rejects external references, examples and authority-bearing metadata even in unused paths.
 func Unique(data []byte, importing bool) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	var walk func(int) bool
 	walk = func(depth int) bool {
-		if depth > 16 {
+		if depth > 24 {
 			return false
 		}
 		t, e := d.Token()
@@ -63,6 +65,14 @@ func Unique(data []byte, importing bool) bool {
 					}
 					keys[n] = true
 					if importing {
+						if k == "$ref" {
+							ref, err := d.Token()
+							path, ok := ref.(string)
+							if err != nil || !ok || !localRef.MatchString(path) {
+								return false
+							}
+							continue
+						}
 						if strings.HasPrefix(n, "$") || strings.HasPrefix(n, "x-") || private.MatchString(k) && n != "subject" && n != "project" && n != "requestid" && n != "receiptid" {
 							return false
 						}
@@ -86,39 +96,25 @@ func Unique(data []byte, importing bool) bool {
 	}
 	return walk(0) && d.Decode(new(any)) == io.EOF
 }
-func flat(v shape) bool {
-	return scalar(v.Type) && v.Items == nil && v.Properties == nil && v.Required == nil
-}
-func fields(v shape) bool {
-	if v.Type != "object" || v.Items != nil || len(v.Properties) == 0 {
-		return false
-	}
-	for _, n := range v.Required {
-		if _, ok := v.Properties[n]; !ok {
-			return false
-		}
-	}
-	for _, p := range v.Properties {
-		if !flat(p) {
-			return false
-		}
-	}
-	return true
+func flat(v Shape) bool {
+	return v.Ref == "" && scalar(v.Type) && v.Items == nil && v.Properties == nil && v.Required == nil
 }
 
-// Import selects exactly one inline operation. Neither URLs nor credentials
+// Import selects exactly one operation. Neither URLs nor credentials
 // are ever copied from the document.
 func Import(data []byte, id string) (*Spec, error) {
 	var doc struct {
-		OpenAPI string
-		Info    json.RawMessage
-		Paths   map[string]map[string]json.RawMessage
+		OpenAPI    string
+		Info       json.RawMessage
+		Components struct{ Schemas map[string]Shape }
+		Paths      map[string]map[string]json.RawMessage
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if id == "" || len(data) > 30000 || !Unique(data, true) || d.Decode(&doc) != nil || !version.MatchString(doc.OpenAPI) {
 		return nil, bad
 	}
+	res := resolver{models: doc.Components.Schemas, left: 128}
 	ids := map[string]bool{}
 	var chosen *Spec
 	for path, methods := range doc.Paths {
@@ -139,14 +135,15 @@ func Import(data []byte, id string) (*Spec, error) {
 			}
 			s := &Spec{Method: strings.ToUpper(method), Path: path, Inputs: map[string]Field{}, Outputs: map[string]Column{}}
 			for _, p := range op.Parameters {
-				if !flat(p.Schema) || p.In == "body" || s.Inputs[p.Name].Type != "" {
+				model, err := res.expand(p.Schema, 0)
+				if err != nil || !flat(model) || p.In == "body" || s.Inputs[p.Name].Type != "" {
 					return nil, bad
 				}
-				s.Inputs[p.Name] = Field{In: p.In, Target: p.Name, Type: p.Schema.Type, Required: p.Required}
+				s.Inputs[p.Name] = Field{In: p.In, Target: p.Name, Type: model.Type, Required: p.Required}
 			}
 			if body := op.RequestBody; body != nil {
-				v := body.Content["application/json"].Schema
-				if len(body.Content) != 1 || !fields(v) || !body.Required && len(v.Required) > 0 {
+				v, err := res.expand(body.Content["application/json"].Schema, 0)
+				if err != nil || len(body.Content) != 1 || v.Type != "object" || !v.valid(0, false) || !body.Required && len(v.Required) > 0 {
 					return nil, bad
 				}
 				required := map[string]bool{}
@@ -157,7 +154,7 @@ func Import(data []byte, id string) (*Spec, error) {
 					if s.Inputs[k].Type != "" {
 						return nil, bad
 					}
-					s.Inputs[k] = Field{In: "body", Target: k, Type: p.Type, Required: required[k]}
+					s.Inputs[k] = Field{In: "body", Target: k, Type: p.Type, Schema: tree(p), Required: required[k]}
 				}
 			}
 			found := false
@@ -169,12 +166,17 @@ func Import(data []byte, id string) (*Spec, error) {
 					return nil, bad
 				}
 				found = true
-				v := resp.Content["application/json"].Schema
+				v, err := res.expand(resp.Content["application/json"].Schema, 0)
+				if err != nil || !v.valid(0, true) {
+					return nil, bad
+				}
+				root, v := recordRoot(v)
+				s.Root = root
 				if v.Type == "array" && v.Items != nil && v.Properties == nil && v.Required == nil {
 					s.Many = true
 					v = *v.Items
 				}
-				if !fields(v) {
+				if v.Type != "object" {
 					return nil, bad
 				}
 				for k, p := range v.Properties {
@@ -188,7 +190,7 @@ func Import(data []byte, id string) (*Spec, error) {
 							return nil, bad
 						}
 					default:
-						s.Outputs[k] = Column{Type: p.Type, Path: k}
+						s.Outputs[k] = Column{Type: p.Type, Path: k, Schema: tree(p)}
 					}
 				}
 			}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,9 +26,15 @@ func approvalRun(t *testing.T, target string) {
 	ctx := t.Context()
 	a := App{Backend: &Backend{Environment: "test", Zone: "local", Writes: true}, DB: db, Cache: redis.NewClient(&redis.Options{Addr: os.Getenv("EAC_TEST_REDIS")}), StorageKey: iam.ID()}
 	defer a.Cache.Close()
-	extra := `"readOnly":true,"accounts":{"east":{"auth":"apiKey","project":"branch","secretRef":"branchKey","write":true},"old":{"project":"closed","secretRef":"oldKey","disabled":true}},"approval":["PATCH /assets/{code}"],`
 	secret := iam.ID()
-	cfg := strings.Replace(assetProfile, `"routes":`, extra+`"zone":"`+target+`","routes":`, 1)
+	raw, err := os.ReadFile("../../examples/assets/branch.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := string(raw)
+	if target == "local" {
+		cfg = strings.Replace(cfg, `"zone": "branch"`, `"zone": "local"`, 1)
+	}
 	vault := `{"assetKey":"` + iam.ID() + `","branchKey":"` + secret + `"}`
 	executor := &a
 	if target != "local" {
@@ -43,6 +50,7 @@ func approvalRun(t *testing.T, target string) {
 	if profile.member("old") != nil || profile.writes() {
 		t.Fatal("access escalation")
 	}
+	change := M{"change": M{"enabled": true, "parts": []any{M{"label": "battery", "quantity": float64(2)}}}}
 	var count atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" && r.Method == "GET" {
@@ -51,10 +59,10 @@ func approvalRun(t *testing.T, target string) {
 		}
 		count.Add(1)
 		var body M
-		if r.Method != "PATCH" || r.URL.Path != "/assets/A" || r.Header.Get("X-API-Key") != secret || r.Header.Get("X-EAC-Project") != "branch" || decode(r.Body, &body) != nil || body["enabled"] != true {
+		if r.Method != "PATCH" || r.URL.Path != "/assets/A" || r.Header.Get("X-API-Key") != secret || r.Header.Get("X-EAC-Project") != "branch" || decode(r.Body, &body) != nil || digest(body) != digest(change) {
 			t.Error("incorrect account or payload")
 		}
-		write(w, 200, M{"label": "active", "requestId": r.Header.Get("Idempotency-Key"), "receiptId": 71, "project": "branch", "subject": "agent"})
+		write(w, 200, M{"data": M{"label": "active", "detail": M{"parts": []any{M{"label": "battery", "quantity": 2, "hidden": "filtered"}}}, "requestId": r.Header.Get("Idempotency-Key"), "receiptId": 71, "project": "branch", "subject": "agent"}})
 	}))
 	defer srv.Close()
 	profile.member("east").Endpoint = srv.URL
@@ -68,7 +76,7 @@ func approvalRun(t *testing.T, target string) {
 			t.Fatal(err)
 		}
 	}
-	doc, e := os.ReadFile("../../examples/assets/openapi.json")
+	doc, e := os.ReadFile("../../examples/assets/nested.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -107,7 +115,7 @@ func approvalRun(t *testing.T, target string) {
 	save()
 	p := Identity{ID: "agent", Until: until, Stamp: digest(d)}
 	for i, key := range []string{"ok", "revoke"} {
-		in := Input{Key: key, args: M{"code": "A", "enabled": true}}
+		in := Input{Key: key, args: M{"code": "A", "change": change["change"]}}
 		out, e := a.call(ctx, p, r.key(), in)
 		if e != nil || out.Status != "PENDING_APPROVAL" || count.Load() != int32(i) {
 			t.Fatal(out.Status, e)
@@ -138,6 +146,11 @@ func approvalRun(t *testing.T, target string) {
 			result, err := a.status(ctx, p, out.ID)
 			if err != nil || result.ReceiptID != 71 || result.Ref == "" {
 				t.Fatal(result, err)
+			}
+			var sealed []byte
+			var records json.RawMessage
+			if db.QueryRow(ctx, "SELECT result_data FROM calls WHERE id=$1", out.ID).Scan(&sealed) != nil || a.open("result/"+out.ID, sealed, &records) != nil || strings.Contains(string(records), "hidden") || !strings.Contains(string(records), "battery") {
+				t.Fatal("result projection")
 			}
 			dup, err := a.call(ctx, p, r.key(), in)
 			if err != nil || dup.ReceiptID != 71 || dup.Receipt != 0 {

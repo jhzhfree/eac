@@ -26,7 +26,7 @@ func (s Spec) InputSchema() object {
 		if f.Constant != "" {
 			continue
 		}
-		prop := property(f.Type)
+		prop := describe(f.Type, f.Schema)
 		if f.Type == "string" && (f.In == "path" || f.In == "header") {
 			prop["pattern"] = segment.String()
 			prop["maxLength"] = 128
@@ -51,7 +51,7 @@ func (s Spec) OutputSchema() object {
 	p := object{}
 	req := []string{}
 	for k, c := range s.Outputs {
-		p[k] = property(c.Type)
+		p[k] = describe(c.Type, c.Schema)
 		req = append(req, k)
 	}
 	limit := 1
