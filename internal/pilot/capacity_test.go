@@ -206,7 +206,14 @@ func TestReplicaTraffic(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
-		spill := os.Getenv("EAC_SPILLOVER") == "1"
+		mode := os.Getenv("EAC_SPILLOVER")
+		if mode == "" {
+			mode = "0"
+		}
+		if mode != "0" && mode != "1" && mode != "adaptive" {
+			t.Fatal("unknown EAC_SPILLOVER")
+		}
+		spill := mode != "0"
 		if spill && pacer == nil {
 			t.Fatal("spillover requires pacing")
 		}
@@ -228,7 +235,7 @@ func TestReplicaTraffic(t *testing.T) {
 			var blocked, diverted atomic.Int64
 			start := time.Now()
 			lanes := 1
-			if pacer != nil && !spill {
+			if pacer != nil && mode != "1" {
 				lanes = len(servers)
 			}
 			produce(lanes, func(first, stride int) {
@@ -249,7 +256,12 @@ func TestReplicaTraffic(t *testing.T) {
 							continue
 						}
 						budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
-						chosen := waitReplica(budget, slots, replica, spill)
+						var chosen int
+						if mode == "adaptive" {
+							chosen = adaptiveReplica(budget, slots, replica, due)
+						} else {
+							chosen = waitReplica(budget, slots, replica, spill)
+						}
 						cancel()
 						if chosen < 0 {
 							samples[i].status = -3
@@ -293,7 +305,7 @@ func TestReplicaTraffic(t *testing.T) {
 				}
 			})
 			wg.Wait()
-			t.Logf("phase=%d active_limit_hits=%d spill=%v diverted=%d", phase, blocked.Load(), spill, diverted.Load())
+			t.Logf("phase=%d active_limit_hits=%d spill=%s diverted=%d", phase, blocked.Load(), mode, diverted.Load())
 			latencies := make([]time.Duration, 0, count)
 			platforms := make([]time.Duration, 0, count)
 			fail := map[int]int{}
@@ -433,7 +445,7 @@ func above(sorted []time.Duration, threshold time.Duration) int {
 }
 
 // Only a scheduled read that has not yet sent any bytes may change replicas.
-// A single producer preserves global plan order when spillover is enabled.
+// Immediate spillover uses one producer. Adaptive spillover keeps independent lanes.
 func waitReplica(ctx context.Context, slots []chan struct{}, preferred int, spill bool) int {
 	if ctx.Err() != nil {
 		return -1
@@ -467,5 +479,44 @@ func TestReadSpillover(t *testing.T) {
 	<-s[2]
 	if waitReplica(ctx, s, 0, true) != -1 || len(s[2]) != 0 {
 		t.Fatal("admitted expired call")
+	}
+}
+
+// Allow three nominal 100 RPS replica intervals for local recovery. The
+// threshold is measured from scheduled time, never from the latest wakeup.
+func adaptiveReplica(ctx context.Context, slots []chan struct{}, preferred int, due time.Time) int {
+	if ctx.Err() != nil {
+		return -1
+	}
+	if d := time.Until(due.Add(30 * time.Millisecond)); d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case slots[preferred] <- struct{}{}:
+			return preferred
+		case <-ctx.Done():
+			return -1
+		case <-timer.C:
+		}
+	}
+	return waitReplica(ctx, slots, preferred, true)
+}
+
+func TestAdaptiveReplica(t *testing.T) {
+	s := []chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if adaptiveReplica(ctx, s, 0, time.Now().Add(time.Second)) != 0 {
+		t.Fatal("lost affinity")
+	}
+	s[1] <- struct{}{}
+	if adaptiveReplica(ctx, s, 0, time.Now().Add(-time.Second)) != 2 {
+		t.Fatal("missed available replica")
+	}
+	<-s[2]
+	early, stop := context.WithTimeout(ctx, 2*time.Millisecond)
+	defer stop()
+	if adaptiveReplica(early, s, 0, time.Now().Add(time.Second)) != -1 || len(s[2]) != 0 {
+		t.Fatal("early spill or missed cancellation")
 	}
 }
