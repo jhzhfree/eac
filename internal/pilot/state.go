@@ -43,6 +43,7 @@ type Grant struct {
 	Deny                                         bool
 }
 type Subscription struct {
+	ReviewOf string `json:"reviewOf,omitempty"`
 	Grant
 	Author, Status string
 }
@@ -194,18 +195,35 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 	if actor.Role != "enroll" && s.Version != c.Version {
 		return nil, conflict
 	}
+	s.evaluator = a.Evaluator
 	before := digest(s)
 	pending := s.PendingAccounts[c.ID]
 	oldBinding := s.Online[c.ID]
-	result, e := a.apply(&s, actor, c, time.Now())
+	now := time.Now()
+	routes := captureRoutes(s, c)
+	result, e := a.apply(&s, actor, c, now)
 	if e != nil {
 		return nil, e
+	}
+	if routes != nil {
+		count, err := a.transition(ctx, tx, &s, c, routes, now)
+		if err != nil {
+			return nil, err
+		}
+		result["reapprovals"] = count
 	}
 	s.Version++
 	if _, e = tx.Exec(ctx, "UPDATE control SET data=$1 WHERE id=1", s); e != nil {
 		return nil, unavailable
 	}
 	detail := M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}
+	if routes != nil {
+		detail["reapprovals"] = result["reapprovals"]
+	}
+	if sub := s.Grants[c.ID]; sub.ReviewOf != "" {
+		detail["reviewOf"] = sub.ReviewOf
+		detail["revision"] = sub.Release
+	}
 	if c.Action == "accountStage" || c.Action == "accountApprove" || c.Action == "accountReject" {
 		if c.Action == "accountStage" {
 			pending = s.PendingAccounts[c.ID]
@@ -229,7 +247,7 @@ var roles = map[string]string{
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
 	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator", "canary": "operator",
 	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
-	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
+	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "reapprove": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
 }
 
 func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
@@ -455,14 +473,22 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 			return nil, denied
 		}
 		sub := iam.ID()
-		s.Grants[sub] = Subscription{x, u.ID, "pending"}
+		s.Grants[sub] = Subscription{Grant: x, Author: u.ID, Status: "pending"}
 		out["id"] = sub
-	case "grant", "refuse", "revoke", "withdraw":
+	case "grant", "reapprove", "refuse", "revoke", "withdraw":
 		if g.Author == "" {
 			return nil, invalid
 		}
 		switch c.Action {
+		case "reapprove":
+			if g.ReviewOf == "" || g.Status != "pending" || g.Author == u.ID || c.Grant.Release != g.Release || !a.canReapprove(s, g, u, now) {
+				return nil, denied
+			}
+			g.Status = "approved"
 		case "grant", "refuse":
+			if c.Action == "grant" && g.ReviewOf != "" {
+				return nil, denied
+			}
 			if c.Action == "grant" && g.Status == "approved" {
 				return out, nil
 			}
@@ -485,6 +511,9 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 			g.Status = "revoked"
 		}
 		s.Grants[id] = g
+		if g.Status == "revoked" {
+			s.revokeSuccessors(id)
+		}
 	default:
 		return nil, invalid
 	}

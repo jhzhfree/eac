@@ -104,6 +104,23 @@ func (a *App) validate(ctx context.Context, u Actor, id string, data json.RawMes
 	return M{"mode": "mock", "schema": "passed", "example": []ticket.Item{sample}}, nil
 }
 func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
+	if c.Action == "reapprove" {
+		if u.Role != "reviewer" {
+			return denied
+		}
+		s, e := a.state(ctx)
+		if e != nil {
+			return unavailable
+		}
+		g := s.Grants[c.ID]
+		if c.Version != s.Version || g.Author == u.ID || g.Status != "pending" || c.Grant.Release != g.Release || !a.allowed(&s, u, c) || !a.canReapprove(&s, g, u, time.Now()) {
+			return denied
+		}
+		if r := s.Releases[g.Release]; r.Remote != "" {
+			return a.verifyDocument(ctx, r)
+		}
+		return nil
+	}
 	publishing := u.Role == "operator" && (c.Action == "activate" || c.Action == "canary")
 	if !publishing && (c.Action != "approve" || u.Role != "reviewer") {
 		return nil

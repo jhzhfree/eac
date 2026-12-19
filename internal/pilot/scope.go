@@ -29,7 +29,7 @@ func (a *App) allowed(s *State, u Actor, c Command) bool {
 		return s.Releases[c.ID].System == scope
 	case "delegate", "subscribe":
 		return s.Releases[c.Grant.Release].System == scope
-	case "grant", "refuse", "revoke", "withdraw":
+	case "grant", "reapprove", "refuse", "revoke", "withdraw":
 		return s.Releases[s.Grants[c.ID].Release].System == scope
 	case "accountStage", "accountApprove", "accountReject":
 		return strings.HasPrefix(c.ID, accountKey(scope, ""))
