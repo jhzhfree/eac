@@ -60,6 +60,7 @@ const labels: Record<string, string> = {
   feishu: "飞书已接收",
   legacy: "历史投递",
 };
+const selected = ref<Receipt[]>([]);
 const onlyAnomalies = ref(false);
 async function loadReceipts(page: number, anomalies = onlyAnomalies.value) {
   if (busy.value) return;
@@ -73,6 +74,7 @@ async function loadReceipts(page: number, anomalies = onlyAnomalies.value) {
         page * 50,
     )) as { items: Receipt[] };
     if (!Array.isArray(data.items)) throw Error();
+    selected.value = [];
     onlyAnomalies.value = anomalies;
     receipts.value = data.items;
     receiptPage.value = page;
@@ -85,19 +87,18 @@ async function loadReceipts(page: number, anomalies = onlyAnomalies.value) {
   }
 }
 const delivery = "/admin/v1/deliveries";
-async function resolveReceipt(row: Receipt, action: "hold" | "recheck") {
+async function resolveReceipt(row: Receipt | null, action: "hold" | "recheck") {
   const reason = prompt(t("处置原因或工单号（请勿填写密钥）"))?.trim();
   if (!reason || busy.value) return;
   busy.value = true;
   try {
-    const { notice, channel, version } = row;
-    await props.api(delivery + "/resolve", {
-      notice,
-      channel,
-      version,
-      action,
-      reason,
-    });
+    const items = (row ? [row] : selected.value).map(
+      ({ notice, channel, version }) => ({ notice, channel, version }),
+    );
+    if (row)
+      await props.api(delivery + "/resolve", { ...items[0], action, reason });
+    else
+      await props.api(delivery + "/resolve-batch", { items, action, reason });
   } catch {
     failed.value = true;
     return;
@@ -189,6 +190,17 @@ onUnmounted(() => window.clearInterval(timer));
     <section v-if="showReceipts">
       <h3>{{ t(onlyAnomalies ? "对账异常" : "投递回执") }}</h3>
       <p v-if="!receipts.length">{{ t("暂无回执") }}</p>
+      <div v-if="onlyAnomalies && role === 'operator' && selected.length">
+        <button
+          :disabled="busy || selected.some((r) => r.receiptState === 'held')"
+          @click="resolveReceipt(null, 'hold')"
+        >
+          {{ t("批量隔离") }} ({{ selected.length }})
+        </button>
+        <button :disabled="busy" @click="resolveReceipt(null, 'recheck')">
+          {{ t("批量重新对账") }} ({{ selected.length }})
+        </button>
+      </div>
       <article v-for="row in receipts" :key="row.notice + row.channel">
         <b
           >{{ row.system }} / {{ row.tool }} · {{ row.channel }} ·
@@ -211,6 +223,14 @@ onUnmounted(() => window.clearInterval(timer));
             ['mismatch', 'unavailable', 'held'].includes(row.receiptState ?? '')
           "
         >
+          <label
+            ><input
+              type="checkbox"
+              v-model="selected"
+              :value="row"
+              :disabled="busy"
+            />{{ t("选择回执") }}</label
+          >
           <button
             v-if="row.receiptState !== 'held'"
             :disabled="busy"

@@ -38,7 +38,7 @@ func (a *App) deliveries(r *http.Request, u Actor) (M, error) {
 	if u.Role != "operator" && (u.Role != "auditor" || r.Method != "GET") {
 		return nil, denied
 	}
-	if r.URL.Path == "/admin/v1/deliveries/resolve" {
+	if r.URL.Path == "/admin/v1/deliveries/resolve" || r.URL.Path == "/admin/v1/deliveries/resolve-batch" {
 		return a.resolveReceipt(r, u)
 	}
 	scope := a.scope(u)

@@ -174,3 +174,47 @@ func TestReceiptReconcile(t *testing.T) {
 	}
 
 }
+
+func TestReceiptBatch(t *testing.T) {
+	a := App{DB: isolatedDB(t), Users: map[string]string{"ops": "operator@assets"}}
+	ctx := t.Context()
+	var id string
+	if err := a.DB.QueryRow(ctx, `INSERT INTO eac_notice(system,kind,tool,previous,revision,risk,audience) VALUES('assets','activate','lookup','a','b','review','{}') RETURNING id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.Exec(ctx, `INSERT INTO eac_delivery(notice,channel,pin,receipt_state) VALUES($1,'alpha','pin','mismatch'),($1,'beta','pin','unavailable')`, id); err != nil {
+		t.Fatal(err)
+	}
+	run := func(actor Actor, action string, items ...M) error {
+		body, _ := json.Marshal(M{"items": items, "action": action, "reason": "INC-42"})
+		_, err := a.deliveries(httptest.NewRequest("POST", "/admin/v1/deliveries/resolve-batch", strings.NewReader(string(body))), actor)
+		return err
+	}
+	x, y := M{"notice": id, "channel": "alpha", "version": 0}, M{"notice": id, "channel": "beta", "version": 9}
+	ops := Actor{"ops", "operator"}
+	if run(ops, "hold", x, x) != invalid || run(ops, "hold") != invalid || run(ops, "hold", make([]M, 51)...) != invalid || run(Actor{"audit", "auditor"}, "hold", x, y) != denied {
+		t.Fatal("validation")
+	}
+	if run(ops, "hold", x, y) != conflict {
+		t.Fatal("stale")
+	}
+	y["version"] = 0
+	results := make(chan error, 2)
+	go func() { results <- run(ops, "hold", x, y) }()
+	go func() { results <- run(ops, "hold", y, x) }()
+	first, second := <-results, <-results
+	if !(first == nil && second == conflict || first == conflict && second == nil) {
+		t.Fatal(first, second)
+	}
+	var total, groups int
+	if a.DB.QueryRow(ctx, `SELECT count(*),count(distinct detail->>'batch') FROM events WHERE action='contract.receipt.resolve'`).Scan(&total, &groups) != nil || total != 2 || groups != 1 {
+		t.Fatal("partial audit", total, groups)
+	}
+	x["version"], y["version"] = 1, 1
+	if e := run(ops, "recheck", x, y); e != nil {
+		t.Fatal(e)
+	}
+	if a.DB.QueryRow(ctx, `SELECT count(*) FROM eac_delivery WHERE sent IS NULL AND receipt_state='checking' AND receipt_version=2 AND receipt_due<=now()`).Scan(&total) != nil || total != 2 {
+		t.Fatal("recheck")
+	}
+}

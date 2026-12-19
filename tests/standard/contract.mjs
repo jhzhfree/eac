@@ -143,6 +143,15 @@ try {
                         ],
                     },
                 });
+            if (path.endsWith("/deliveries/resolve-batch")) {
+                const b = req.postDataJSON();
+                assert.equal(b.action, held ? "recheck" : "hold");
+                assert.deepEqual(b.items, [
+                    { notice: "issue", channel: "hook", version: held ? 2 : 1 },
+                ]);
+                held = !held;
+                return route.fulfill({ json: {} });
+            }
             if (path.endsWith("/deliveries/resolve")) {
                 const action = req.postDataJSON();
                 assert.equal(action.version, held ? 2 : 1);
@@ -429,6 +438,12 @@ try {
     await click("Hold receipt");
     await page.getByText("Receipt held").waitFor();
     await click("Recheck receipt");
+    await page.getByText("Receipt mismatch").waitFor();
+    await page.getByLabel("Select receipt").check();
+    await click("Hold selected (1)");
+    await page.getByText("Receipt held").waitFor();
+    await page.getByLabel("Select receipt").check();
+    await click("Recheck selected (1)");
     await page.getByText("Receipt mismatch").waitFor();
     await click("Hide receipts");
     await Promise.all([
