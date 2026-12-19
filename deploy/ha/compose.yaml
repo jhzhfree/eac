@@ -70,11 +70,21 @@ services:
     volumes:
       - ./patroni.yml:/etc/eac/patroni.yml:ro
       - alternate:/home/postgres
+  queue-c:
+    <<: *node
+    environment:
+      <<: *credentials
+      PATRONI_NAME: queue-c
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: queue-c:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: queue-c:8008
+    volumes:
+      - ./patroni.yml:/etc/eac/patroni.yml:ro
+      - third:/home/postgres
   failback:
     image: *spilo
     user: postgres
     entrypoint: [python3, /etc/eac/failback.py]
-    depends_on: [queue-a, queue-b]
+    depends_on: [queue-a, queue-b, queue-c]
     environment:
       PATRONI_RESTAPI_PASSWORD: ${EAC_HA_API:?}
     volumes:
@@ -85,6 +95,7 @@ networks:
 volumes:
   preferred:
   alternate:
+  third:
   consensus1:
   consensus2:
   consensus3:

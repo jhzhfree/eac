@@ -14,6 +14,17 @@ class FailbackTest(unittest.TestCase):
         self.assertTrue(ready(self.cluster, "a", "b"))
         self.assertFalse(ready(self.cluster, "b", "a"))
 
+    def test_three_nodes(self):
+        members = {"a", "b", "c"}
+        for leader, other in (("b", "c"), ("c", "b")):
+            nodes = [dict(self.primary, name=leader), self.replica]
+            cluster = {"members": nodes}
+            self.assertFalse(ready(cluster, "a", leader, members))
+            nodes.append(dict(self.replica, name=other))
+            self.assertTrue(ready(cluster, "a", leader, members))
+            nodes[-1]["lag"] = 1
+            self.assertFalse(ready(cluster, "a", leader, members))
+
     def test_reject_unsafe(self):
         for field, value in [
             ("lag", 1), ("lag", "unknown"), ("state", "stopped"),

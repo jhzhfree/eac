@@ -11,7 +11,7 @@ bootstrap:
     maximum_lag_on_failover: 0
     synchronous_mode: true
     synchronous_mode_strict: true
-    synchronous_node_count: 1
+    synchronous_node_count: 2
     failsafe_mode: false
     check_timeline: true
     postgresql:

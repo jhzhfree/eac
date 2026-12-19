@@ -41,7 +41,7 @@ func TestQueueElection(t *testing.T) {
 		t.Fatal(e)
 	}
 	q := a.bao.database
-	for phase, name := range []string{"queue-a", "queue-b", "queue-a"} {
+	for phase, name := range []string{"queue-a", "successor", "queue-a"} {
 		for {
 			if ctx.Err() != nil {
 				t.Fatal("role timeout", phase)
@@ -49,7 +49,12 @@ func TestQueueElection(t *testing.T) {
 			var count int
 			var host string
 			e = q.db.QueryRow(ctx, `SELECT host(inet_server_addr()),count(*) FROM eac_lease WHERE scope=$1`, q.scope).Scan(&host, &count)
-			if e == nil && host == os.Getenv("ADDRESS_"+name[len(name)-1:]) {
+			if e != nil {
+				time.Sleep(time.Second)
+				continue
+			}
+			if name == "successor" && (host == os.Getenv("ADDRESS_b") || host == os.Getenv("ADDRESS_c")) || name == "queue-a" && host == os.Getenv("ADDRESS_a") {
+				t.Log("writable host", host)
 				if count != phase {
 					t.Fatal("lost records", count, phase)
 				}

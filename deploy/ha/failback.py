@@ -9,11 +9,18 @@ from urllib.error import URLError
 client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def ready(cluster, preferred, leader):
+def ready(cluster, preferred, leader, members=None):
     nodes = {m["name"]: m for m in cluster["members"]}
-    if set(nodes) != {preferred, leader} or cluster.get("pause") or cluster.get("scheduled_switchover"):
+    expected = members or {preferred, leader}
+    if (set(nodes) != expected or len(cluster["members"]) != len(expected)
+            or cluster.get("pause") or cluster.get("scheduled_switchover")):
         return False
     primary, standby = nodes[leader], nodes[preferred]
+    for name in expected - {leader}:
+        follower = nodes[name]
+        if (follower.get("role") != "sync_standby" or follower.get("state") != "streaming"
+                or follower.get("lag") != 0 or follower.get("timeline") != primary.get("timeline")):
+            return False
     return (
         primary["role"] == "leader" and primary["state"] == "running"
         and standby["role"] == "sync_standby" and standby["state"] == "streaming"
@@ -24,22 +31,29 @@ def ready(cluster, preferred, leader):
 
 
 def main():
-    preferred, leader = "queue-a", "queue-b"
-    url = "http://" + leader + ":8008"
+    preferred = "queue-a"
+    members = {preferred, "queue-b", "queue-c"}
     secret = ("operator:" + os.environ["PATRONI_RESTAPI_PASSWORD"]).encode()
     auth = "Basic " + base64.b64encode(secret).decode()
     stable = None
     while True:
         time.sleep(3)
         try:
-            with client.open(url + "/cluster", timeout=2) as response:
+            with client.open("http://queue-a:8008/cluster", timeout=2) as response:
                 cluster = json.load(response)
-            if not ready(cluster, preferred, leader):
+            leaders = [m for m in cluster["members"] if m.get("role") == "leader"]
+            if len(leaders) != 1 or leaders[0]["name"] not in members - {preferred}:
+                stable = None
+                continue
+            leader = leaders[0]["name"]
+            url = "http://" + leader + ":8008"
+            if not ready(cluster, preferred, leader, members):
                 stable = None
                 continue
             now = time.monotonic()
-            if stable is None or stable[0] != cluster["members"][0]["timeline"]:
-                stable = (cluster["members"][0]["timeline"], now)
+            term = (leader, leaders[0]["timeline"])
+            if stable is None or stable[0] != term:
+                stable = (term, now)
             if now - stable[1] < 30:
                 continue
             stable = None
