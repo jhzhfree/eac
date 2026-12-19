@@ -72,7 +72,7 @@ func main() {
 	if (b.Endpoint != "" && json.Unmarshal([]byte(env("ACCOUNTS")), &a.Accounts) != nil) || json.Unmarshal([]byte(env("USER_ROLES")), &a.Users) != nil {
 		log.Fatal("identity configuration")
 	}
-	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, env("REST_SECRETS")) != nil {
+	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
 	if raw := os.Getenv("MCP_SOURCES"); raw != "" && a.RegisterSources(raw) != nil {

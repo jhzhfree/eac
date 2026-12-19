@@ -1,4 +1,4 @@
-// Package zone dispatches typed, short-lived ticket operations over an outbound mTLS channel.
+// Package zone dispatches typed, short-lived business operations over an outbound mTLS channel.
 package zone
 
 import (
@@ -28,6 +28,7 @@ type Binding struct {
 
 // Task has no destination, bearer token or arbitrary request headers.
 type Task struct {
+	Payload []byte `json:"payload,omitempty"`
 	Binding
 	ID        string    `json:"invocationId"`
 	Revision  string    `json:"revisionHash"`
@@ -45,11 +46,19 @@ type signed struct {
 	Task      Task   `json:"task"`
 	Signature []byte `json:"signature"`
 }
+
+// Result carries one bounded, projected business response.
+type Result struct {
+	Items     []ticket.Item    `json:"items,omitempty"`
+	Records   []map[string]any `json:"records,omitempty"`
+	ReceiptID int64            `json:"receiptId,omitempty"`
+}
 type receipt struct {
-	Nonce   string        `json:"nonce"`
-	Fence   uint64        `json:"fencingToken,string"`
-	Items   []ticket.Item `json:"items"`
-	Success bool          `json:"success"`
+	Result
+	Nonce string `json:"nonce"`
+	Fence uint64 `json:"fencingToken,string"`
+
+	Success bool `json:"success"`
 }
 type lease struct {
 	job        signed
@@ -144,9 +153,18 @@ func (t Task) message() []byte {
 
 // Execute waits for a matching authenticated receipt. Unclaimed leases may be safely retried.
 func (h *Hub) Execute(ctx context.Context, t Task, check func(context.Context) bool) ([]ticket.Item, error) {
+	res, err := h.Dispatch(ctx, t, check)
+	return res.Items, err
+}
+
+// Dispatch issues a signed, single-claim task and waits for a bounded receipt.
+func (h *Hub) Dispatch(ctx context.Context, t Task, check func(context.Context) bool) (Result, error) {
+	if len(t.Payload) > 128<<10 {
+		return Result{}, ErrRejected
+	}
 	l := h.routes[t.Zone]
 	if l == nil || t.Binding != l.binding || check == nil {
-		return nil, ErrRejected
+		return Result{}, ErrRejected
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
@@ -158,7 +176,7 @@ func (h *Hub) Execute(ctx context.Context, t Task, check func(context.Context) b
 	h.mu.Lock()
 	if len(l.pending) >= 16 || time.Since(l.seen) > 4*time.Second {
 		h.mu.Unlock()
-		return nil, ErrOffline
+		return Result{}, ErrOffline
 	}
 	l.pending[t.Nonce] = v
 	h.mu.Unlock()
@@ -167,20 +185,20 @@ func (h *Hub) Execute(ctx context.Context, t Task, check func(context.Context) b
 	case r := <-v.done:
 		if !r.Success {
 			if r.Nonce == "" {
-				return nil, ErrRejected
+				return Result{}, ErrRejected
 			}
-			return nil, ErrUncertain
+			return Result{}, ErrUncertain
 		}
-		return r.Items, nil
+		return r.Result, nil
 	case <-ctx.Done():
 		h.mu.Lock()
 		claimed := v.claimed
 		delete(l.pending, t.Nonce)
 		h.mu.Unlock()
 		if claimed {
-			return nil, ErrUncertain
+			return Result{}, ErrUncertain
 		}
-		return nil, ErrOffline
+		return Result{}, ErrOffline
 	}
 }
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {

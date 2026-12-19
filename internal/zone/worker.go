@@ -78,8 +78,8 @@ func (w *worker) post(ctx context.Context, path string, in receipt, out *signed)
 	if res.StatusCode != 200 || out == nil {
 		return ErrRejected
 	}
-	raw, e := io.ReadAll(io.LimitReader(res.Body, 8193))
-	if e != nil || len(raw) > 8192 || json.Unmarshal(raw, out) != nil {
+	raw, e := io.ReadAll(io.LimitReader(res.Body, 196609))
+	if e != nil || len(raw) > 196608 || json.Unmarshal(raw, out) != nil {
 		return ErrRejected
 	}
 	return nil
@@ -89,7 +89,7 @@ func (w *worker) verify(job signed) bool {
 	_, e := hex.DecodeString(t.Revision)
 	return e == nil && len(t.Revision) == 64 && t.Binding == w.binding && ticket.Code.MatchString(t.ID) && t.Nonce != "" && t.Fence > 0 && time.Until(t.Deadline) > 0 && time.Until(t.Deadline) <= 8*time.Second && ed25519.Verify(w.key, t.message(), job.Signature)
 }
-func (w *worker) step(ctx context.Context, run func(context.Context, Task) ([]ticket.Item, error)) error {
+func (w *worker) step(ctx context.Context, run func(context.Context, Task) (Result, error)) error {
 	var job signed
 	if e := w.post(ctx, "pull", receipt{}, &job); e != nil {
 		return e
@@ -109,14 +109,14 @@ func (w *worker) step(ctx context.Context, run func(context.Context, Task) ([]ti
 	}
 	items, e := run(ctx, t)
 	if e == nil {
-		ack.Items = items
+		ack.Result = items
 		ack.Success = true
 	}
 	return w.post(ctx, "complete", ack, nil)
 }
 
 // Run polls serially with bounded backoff. A failed receipt never retries execution.
-func Run(ctx context.Context, dir, origin string, b Binding, run func(context.Context, Task) ([]ticket.Item, error)) error {
+func Run(ctx context.Context, dir, origin string, b Binding, run func(context.Context, Task) (Result, error)) error {
 	cfg, e := TLS(dir, false)
 	if e != nil {
 		return e

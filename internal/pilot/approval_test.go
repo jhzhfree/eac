@@ -14,6 +14,10 @@ import (
 )
 
 func TestDynamicApproval(t *testing.T) {
+	t.Run("local", func(t *testing.T) { approvalRun(t, "local") })
+	t.Run("worker", func(t *testing.T) { approvalRun(t, "branch") })
+}
+func approvalRun(t *testing.T, target string) {
 	db := isolatedDB(t)
 	if os.Getenv("EAC_TEST_REDIS") == "" {
 		t.Skip("isolated Redis required")
@@ -23,15 +27,28 @@ func TestDynamicApproval(t *testing.T) {
 	defer a.Cache.Close()
 	extra := `"readOnly":true,"accounts":{"east":{"auth":"apiKey","project":"branch","secretRef":"branchKey","write":true},"old":{"project":"closed","secretRef":"oldKey","disabled":true}},"approval":["PATCH /assets/{code}"],`
 	secret := iam.ID()
-	if err := a.RegisterREST(strings.Replace(assetProfile, `"routes":`, extra+`"routes":`, 1), `{"assetKey":"`+iam.ID()+`","branchKey":"`+secret+`"}`); err != nil {
+	cfg := strings.Replace(assetProfile, `"routes":`, extra+`"zone":"`+target+`","routes":`, 1)
+	vault := `{"assetKey":"` + iam.ID() + `","branchKey":"` + secret + `"}`
+	executor := &a
+	if target != "local" {
+		if err := a.RegisterREST(cfg, ""); err != nil {
+			t.Fatal(err)
+		}
+		executor = &App{Backend: &Backend{Environment: "test", Zone: target, Writes: true}}
+	}
+	if err := executor.RegisterREST(cfg, vault); err != nil {
 		t.Fatal(err)
 	}
-	profile := a.rest["assets"]
+	profile := executor.rest["assets"]
 	if profile.member("old") != nil || profile.writes() {
 		t.Fatal("access escalation")
 	}
 	var count atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" && r.Method == "GET" {
+			write(w, 200, M{})
+			return
+		}
 		count.Add(1)
 		var body M
 		if r.Method != "PATCH" || r.URL.Path != "/assets/A" || r.Header.Get("X-API-Key") != secret || r.Header.Get("X-EAC-Project") != "branch" || decode(r.Body, &body) != nil || body["enabled"] != true {
@@ -42,6 +59,15 @@ func TestDynamicApproval(t *testing.T) {
 	defer srv.Close()
 	profile.member("east").Endpoint = srv.URL
 	profile.backend.client = srv.Client()
+	if executor != &a {
+		startWorker(t, &a, executor)
+		if a.rest["assets"].member("east").secret != "" {
+			t.Fatal("gateway secret")
+		}
+		if err := a.accountProbe(ctx, "assets", a.rest["assets"].member("east")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	doc, e := os.ReadFile("../../examples/assets/openapi.json")
 	if e != nil {
 		t.Fatal(e)
@@ -50,7 +76,7 @@ func TestDynamicApproval(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	x := System{Code: "assets", Environment: "test", Zone: "local"}
+	x := System{Code: "assets", Environment: "test", Zone: target}
 	if a.revision(m, x) != "" {
 		t.Fatal("approval downgrade")
 	}

@@ -306,9 +306,11 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var profile *restProfile
-		for _, p := range a.rest {
+		var system string
+		for sys, p := range a.rest {
 			if m := p.member(body.Account); m != nil {
 				profile = m
+				system = sys
 			}
 		}
 		if _, ok := a.Accounts[body.Account]; !ok && profile == nil {
@@ -321,7 +323,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		var probeErr error
 		if profile != nil {
-			probeErr = profile.probe(ctx)
+			probeErr = a.accountProbe(ctx, system, profile)
 		} else {
 			_, probeErr = a.send(ctx, body.Account, "", "probe", "", Input{})
 		}

@@ -154,8 +154,11 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if r.Operation == "submit" && (fence == 0 || !check(ctx)) {
 			return denied
 		}
-		rows, receipt, e := a.executeREST(ctx, r, g.Account, who, out.ID, in.args, false)
+		rows, receipt, e := a.routeREST(ctx, s, r, g.Account, who, out.ID, in.args, "invoke", check)
 		if e != nil {
+			if e == unavailable || e == denied {
+				return e
+			}
 			out.Status = "FAILED"
 			if e == downstream {
 				a.Cache.Incr(ctx, circuit)

@@ -20,6 +20,7 @@ type businessAccount struct {
 	Write, Disabled          bool
 }
 type restProfile struct {
+	Zone                                                                  string                     `json:"zone,omitempty"`
 	Accounts                                                              map[string]businessAccount `json:"accounts,omitempty"`
 	Approval                                                              []string                   `json:"approval,omitempty"`
 	ReadOnly                                                              bool                       `json:"readOnly,omitempty"`
@@ -38,6 +39,9 @@ var fixedPath = regexp.MustCompile("^(/[a-zA-Z0-9_-]+)+$")
 // RegisterREST installs independent credentials and connection pools before serving.
 func (a *App) RegisterREST(config, secrets string) error {
 	var profiles map[string]*restProfile
+	if secrets == "" {
+		secrets = "{}"
+	}
 	var vault map[string]string
 	if !contract.Unique([]byte(config), false) || decode(strings.NewReader(config), &profiles) != nil || decode(strings.NewReader(secrets), &vault) != nil || len(profiles) == 0 {
 		return invalid
@@ -58,11 +62,21 @@ func (a *App) RegisterREST(config, secrets string) error {
 		}
 		used[p.Account] = true
 		used[p.SecretRef] = true
-		p.secret = vault[p.SecretRef]
-		if !p.Disabled && !validSecret(p.secret) {
+		target := p.Zone
+		if target == "" {
+			target = a.Backend.Zone
+		}
+		if !valid(target) {
 			return invalid
 		}
-		p.backend = &Backend{Endpoint: p.Endpoint, Network: p.Network, Environment: a.Backend.Environment, Zone: a.Backend.Zone, Writes: a.Backend.Writes}
+		local := target == a.Backend.Zone
+		if local {
+			p.secret = vault[p.SecretRef]
+		}
+		if local && !p.Disabled && !validSecret(p.secret) {
+			return invalid
+		}
+		p.backend = &Backend{Endpoint: p.Endpoint, Network: p.Network, Environment: a.Backend.Environment, Zone: target, Writes: a.Backend.Writes}
 		if p.backend.Init() != nil {
 			return invalid
 		}
@@ -82,8 +96,10 @@ func (a *App) RegisterREST(config, secrets string) error {
 			if acct.Auth != "" {
 				child.Auth = acct.Auth
 			}
-			child.secret = vault[acct.SecretRef]
-			if child.Auth != "bearer" && child.Auth != "apiKey" || !child.Disabled && !validSecret(child.secret) {
+			if local {
+				child.secret = vault[acct.SecretRef]
+			}
+			if child.Auth != "bearer" && child.Auth != "apiKey" || local && !child.Disabled && !validSecret(child.secret) {
 				return invalid
 			}
 			p.members[name] = &child
@@ -166,12 +182,22 @@ func (a *App) restRevision(m Manifest, x System) string {
 	}
 	for _, member := range p.members {
 		if !member.Disabled && (m.Operation == "list" || member.writes()) {
+			if x.Zone != a.Backend.Zone {
+				b, ok := a.Hub.Route(x.Zone)
+				if !ok || b.Environment != x.Environment {
+					return ""
+				}
+				return digest([]any{m, x, p.fingerprint(), b})
+			}
 			return digest([]any{m, x, p.fingerprint()})
 		}
 	}
 	return ""
 }
 func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string) (*http.Response, error) {
+	if p.secret == "" || p.Disabled {
+		return nil, denied
+	}
 	var payload []byte
 	if len(b.Body) > 0 {
 		payload, _ = json.Marshal(b.Body)
@@ -271,10 +297,7 @@ func (a *App) executeREST(ctx context.Context, r Release, account, who, id strin
 }
 func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, who, id string, check func(context.Context) bool) (int64, error) {
 	if r.Contract != nil {
-		if !check(ctx) {
-			return 0, denied
-		}
-		_, n, e := a.executeREST(ctx, r, account, who, id, nil, true)
+		_, n, e := a.routeREST(ctx, s, r, account, who, id, nil, "receipt", check)
 		return n, e
 	}
 	rows, e := a.routed(ctx, s, r, account, who, "receipt", id, Input{}, check)

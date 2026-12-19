@@ -298,3 +298,21 @@ func (s Spec) Project(raw any, who, project, id string, scope ScopeFields) ([]ob
 	}
 	return out, receipt, nil
 }
+
+// ValidRecords checks projected Worker data against the published output schema.
+func (s Spec) ValidRecords(rows []object) bool {
+	if !s.Many && len(rows) != 1 || len(rows) > 100 {
+		return false
+	}
+	for _, row := range rows {
+		if len(row) != len(s.Outputs) {
+			return false
+		}
+		for name, c := range s.Outputs {
+			if !value(c.Type, row[name]) {
+				return false
+			}
+		}
+	}
+	return true
+}

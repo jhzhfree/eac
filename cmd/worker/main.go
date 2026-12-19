@@ -17,8 +17,11 @@ import (
 func main() {
 	b := &pilot.Backend{Endpoint: os.Getenv("BACKEND"), Environment: os.Getenv("ENVIRONMENT"), Zone: os.Getenv("ZONE"), Network: os.Getenv("NETWORK"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
 	a := pilot.App{Backend: b}
-	if b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0 {
+	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "") && (b.Init() != nil || json.Unmarshal([]byte(os.Getenv("ACCOUNTS")), &a.Accounts) != nil || len(a.Accounts) == 0) {
 		log.Fatal("invalid worker profile")
+	}
+	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
+		log.Fatal("invalid worker REST configuration")
 	}
 	if len(os.Args) == 2 && os.Args[1] == "profile" {
 		fmt.Println(a.WorkerProfile())
@@ -27,7 +30,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	binding := zone.Binding{Tenant: os.Getenv("TENANT"), Zone: b.Zone, Environment: b.Environment, Profile: a.WorkerProfile()}
-	if err := zone.Run(ctx, os.Getenv("WORKER_DIR"), os.Getenv("GATEWAY"), binding, a.ExecuteTask); err != nil && !errors.Is(err, context.Canceled) {
+	if err := zone.Run(ctx, os.Getenv("WORKER_DIR"), os.Getenv("GATEWAY"), binding, a.ExecuteWorker); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal("worker startup failed")
 	}
 }

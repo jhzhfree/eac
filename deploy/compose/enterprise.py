@@ -19,6 +19,8 @@ def provision() -> None:
                BACKEND="http://tickets:8080", ENABLE_WRITES="yes",
                ACCOUNTS=json.dumps({"teamA": {"project": "support", "write": True},
                                     "teamB": {"project": "support", "write": False}}))
+    env["REST_CONNECTORS"] = os.getenv("WORKER_REST_CONNECTORS", "")
+    env["REST_SECRETS"] = os.getenv("WORKER_REST_SECRETS", "")
     profile = subprocess.check_output([".pilot/worker", "profile"], env=env, text=True).strip()
     with tempfile.TemporaryDirectory(dir=".pilot") as root:
         base = Path(root)

@@ -14,6 +14,13 @@ func (a *App) WorkerProfile() string {
 	for name, x := range a.Accounts {
 		profiles[name] = M{"project": x.Project, "write": x.Write}
 	}
+	if len(a.rest) > 0 {
+		connectors := M{}
+		for sys, p := range a.rest {
+			connectors[sys] = p.fingerprint()
+		}
+		return digest([]any{a.Backend.Fingerprint(), profiles, connectors})
+	}
 	return digest([]any{a.Backend.Fingerprint(), profiles})
 }
 

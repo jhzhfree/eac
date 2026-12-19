@@ -139,7 +139,7 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	if rel.Contract != nil {
 		for _, m := range a.rest[rel.System].members {
 			if m.writes() {
-				if e := m.probe(ctx); e != nil {
+				if _, _, e := a.routeREST(ctx, s, rel, m.Account, "", "", nil, "probe", func(c context.Context) bool { return a.available(c) }); e != nil {
 					return e
 				}
 			}
