@@ -71,20 +71,36 @@ func TestBatchReview(t *testing.T) {
 		t.Fatal("partial approval")
 	}
 	run("review", nil, "a", "b")
+	s, e = a.state(ctx)
+	if e != nil || s.Grants["a"].Vote == nil || s.Grants["a"].Status != "pending" || s.Grants["b"].Status != "pending" {
+		t.Fatal("first vote")
+	}
+	now := time.Now()
+	if a.decision(&s, []string{"a"}, now).Stage != "first" || a.decision(&s, []string{"b", "a"}, now).Stage != "second" || a.decision(&s, []string{"a", "b"}, now.Add(31*time.Minute)).Stage != "first" {
+		t.Fatal("vote scope or expiry")
+	}
+	a.Epoch = "restore"
+	if a.decision(&s, []string{"a", "b"}, now).Stage != "first" {
+		t.Fatal("restored vote")
+	}
+	a.Epoch = ""
+	c.Version++
+	run("review", denied, "a", "b")
+	run("independent", nil, "b", "a")
 	run("review", conflict, "c", "d")
-	c.Version = 1
+	c.Version = 2
 	c.Action = "batchRefuse"
 	run("review", denied, "c", "b")
 	run("review", nil, "c", "d")
 	s, e = a.state(ctx)
-	if e != nil || s.Version != 2 || s.Grants["a"].Status != "approved" || s.Grants["b"].Status != "approved" || s.Grants["c"].Status != "refused" || s.Grants["d"].Status != "refused" {
+	if e != nil || s.Version != 3 || s.Grants["a"].Status != "approved" || s.Grants["b"].Status != "approved" || s.Grants["c"].Status != "refused" || s.Grants["d"].Status != "refused" {
 		t.Fatal("batch state")
 	}
 	var n int
-	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target=$1 AND action IN ('batchReapprove','batchRefuse') AND jsonb_array_length(detail->'subscriptions')=2`, next.ID).Scan(&n) != nil || n != 2 {
+	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target=$1 AND action IN ('batchReapprove','batchRefuse') AND jsonb_array_length(detail->'subscriptions')=2`, next.ID).Scan(&n) != nil || n != 3 {
 		t.Fatal("audit")
 	}
-	c = Command{Version: 2, Action: "batchReapprove", Reason: "checked both", Targets: map[string]string{"e": next.ID, "f": canary.ID}}
+	c = Command{Version: 3, Action: "batchReapprove", Reason: "checked both", Targets: map[string]string{"e": next.ID, "f": canary.ID}}
 	run("local", invalid, "e", "e")
 	run("local", invalid, "e", "g")
 	run("outside", denied, "e", "f")
@@ -104,6 +120,9 @@ func TestBatchReview(t *testing.T) {
 		t.Fatal("preview", err)
 	}
 	pairs := report["pairs"].([]*reviewPair)
+	if report["decision"].(reviewDecision).Required != 2 || pairs[0].Risk != "high" {
+		t.Fatal("mixed grade")
+	}
 	if len(pairs) != 2 || pairs[1].Canary != 1 || pairs[0].Diff.Total == 0 || pairs[1].Target != canary.ID {
 		t.Fatal("pair impact")
 	}
@@ -111,16 +130,73 @@ func TestBatchReview(t *testing.T) {
 	if _, err = a.reviewImpact(ctx, Actor{"local", "reviewer"}, c); err != conflict {
 		t.Fatal("stale preview", err)
 	}
+	c.Version++
+	run("local", denied, "e", "f")
+	run("outside", denied, "e", "f")
+	run("independent", nil, "e", "f")
 	c.Action = "batchRefuse"
 	c.Targets = map[string]string{"g": next.ID, "h": canary.ID}
 	run("local", conflict, "g", "h")
 	c.Version++
 	run("local", nil, "g", "h")
 	s, e = a.state(ctx)
-	if e != nil || s.Version != 4 || s.Grants["e"].Status != "approved" || s.Grants["f"].Status != "approved" || s.Grants["g"].Status != "refused" || s.Grants["h"].Status != "refused" {
+	if e != nil || s.Version != 6 || s.Grants["e"].Status != "approved" || s.Grants["f"].Status != "approved" || s.Grants["g"].Status != "refused" || s.Grants["h"].Status != "refused" {
 		t.Fatal("mixed state")
 	}
-	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target LIKE 'batch/%' AND detail->'targets'->>'f'=$1 AND detail->'targets'->>'e'=$2`, canary.ID, next.ID).Scan(&n) != nil || n != 1 {
+	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target LIKE 'batch/%' AND detail->'decision'->>'stage'='second' AND detail->'targets'->>'f'=$1 AND detail->'targets'->>'e'=$2`, canary.ID, next.ID).Scan(&n) != nil || n != 1 {
 		t.Fatal("mixed audit")
+	}
+}
+
+func TestReviewGrades(t *testing.T) {
+	for _, test := range []struct {
+		diff, want                      string
+		write, delegate, canary, remote bool
+	}{
+		{"unknown", "high", false, false, false, false},
+		{"review", "medium", false, false, false, false},
+		{"additive", "low", false, false, false, false},
+		{"unchanged", "high", true, false, false, false},
+		{"unchanged", "high", false, true, false, false},
+		{"unchanged", "medium", false, false, false, true},
+	} {
+		if reviewLevel(test.diff, test.write, test.delegate, test.canary, test.remote) != test.want {
+			t.Fatal(test)
+		}
+	}
+	a := App{Backend: &Backend{Zone: "local", Environment: "test", Writes: true}}
+	if e := a.RegisterREST(assetProfile, `{"assetKey":"`+iam.ID()+`"}`); e != nil {
+		t.Fatal(e)
+	}
+	m, e := parseDocument(importRequest{Dynamic: true, OperationID: "lookup", Service: "inventory", System: "assets", Document: []byte(assetDoc)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	x := System{Code: "assets", Zone: "local", Environment: "test"}
+	prior := Release{Manifest: m, ID: a.revision(m, x)}
+	m.Description = "revised"
+	next := Release{Manifest: m, ID: a.revision(m, x), Status: "approved", Author: "publisher"}
+	now := time.Now()
+	g := Grant{Instance: "device", Account: "inventory", Action: "both", Release: prior.ID, Expires: now.Unix() + 120}
+	s := State{Systems: map[string]System{x.Code: x}, Devices: map[string]Device{"device": {Credential: iam.Credential{PublicKey: "pk", KeyHash: "hash"}}},
+		Releases: map[string]Release{prior.ID: prior, next.ID: next}, Active: map[string]string{next.key(): prior.ID}, Canaries: map[string]map[string]string{next.key(): {"device": next.ID}},
+		Grants: map[string]Subscription{"prior": {Grant: g, Status: "superseded", Author: "author"}}}
+	g.Release = next.ID
+	s.Grants["sub"] = Subscription{Grant: g, ReviewOf: "prior", Author: "author", Status: "pending"}
+	c := Command{Action: "reapprove", ID: "sub", Reason: "contract verified", Grant: Grant{Release: next.ID}}
+	u := Actor{"reviewer", "reviewer"}
+	if _, e = a.apply(&s, u, c, now); e != denied || s.Grants["sub"].Status != "pending" {
+		t.Fatal("canary missing acknowledgment")
+	}
+	c.RiskAccepted = true
+	copyState := s
+	if out, e := a.apply(&copyState, u, c, now); e != nil || out["decision"].(reviewDecision).Risk != "medium" || copyState.Grants["sub"].Status != "approved" {
+		t.Fatal("medium", e)
+	}
+	s.Canaries = nil
+	s.Active[next.key()] = next.ID
+	c.RiskAccepted = false
+	if out, e := a.apply(&s, u, c, now); e != nil || out["decision"].(reviewDecision).Risk != "low" || s.Grants["sub"].Status != "approved" {
+		t.Fatal("low", e)
 	}
 }

@@ -43,7 +43,8 @@ type Grant struct {
 	Deny                                         bool
 }
 type Subscription struct {
-	ReviewOf string `json:"reviewOf,omitempty"`
+	Vote     *reviewVote `json:"reviewVote,omitempty"`
+	ReviewOf string      `json:"reviewOf,omitempty"`
 	Grant
 	Author, Status string
 }
@@ -66,6 +67,7 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
+	RiskAccepted                                     bool              `json:"riskAccepted,omitempty"`
 	Targets                                          map[string]string `json:"targets,omitempty"`
 	IDs                                              []string          `json:"ids,omitempty"`
 	imported                                         bool
@@ -222,6 +224,9 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 		return nil, unavailable
 	}
 	detail := M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}
+	if decision, ok := result["decision"]; ok {
+		detail["decision"] = decision
+	}
 	if routes != nil {
 		detail["reapprovals"] = result["reapprovals"]
 	}
@@ -266,7 +271,7 @@ var roles = map[string]string{
 	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "reapprove": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
 }
 
-func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
+func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 	if !a.allowed(s, u, c) || roles[c.Action] != u.Role || u.Role == "" {
 		return nil, denied
 	}
@@ -527,6 +532,9 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 			g.Status = "revoked"
 		case "revoke":
 			g.Status = "revoked"
+		}
+		if g.Status != "approved" {
+			g.Vote = nil
 		}
 		s.Grants[id] = g
 		if g.Status == "revoked" {

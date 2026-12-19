@@ -108,6 +108,11 @@ func TestReapproval(t *testing.T) {
 	run("review", "reviewer", "reapprove", fresh, target, denied)
 	run("op", "operator", "unblock", "account/assets/inventory", Grant{}, nil)
 	run("review", "reviewer", "reapprove", fresh, target, nil)
+	if s.Grants[fresh].Status != "pending" {
+		t.Fatal("single bypass")
+	}
+	run("review", "reviewer", "reapprove", fresh, target, denied)
+	run("independent", "reviewer", "reapprove", fresh, target, nil)
 	if _, _, _, ok := s.permit("one", next.key(), "invoke", "one", time.Now().Unix()); !ok {
 		t.Fatal("no access")
 	}

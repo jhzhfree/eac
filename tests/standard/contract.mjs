@@ -65,18 +65,21 @@ try {
             }
             if (path.endsWith("/review-impact")) {
                 const q = req.postDataJSON();
-                assert.deepEqual(q.targets, {
-                    followup: "new",
-                    second: "gray",
-                });
+                if (q.targets)
+                    assert.deepEqual(q.targets, {
+                        followup: "new",
+                        second: "gray",
+                    });
                 return route.fulfill({
                     json: {
                         version: q.Version,
+                        decision: { risk: "high", stage: "first", required: 2 },
                         instances: 2,
                         accounts: 1,
                         localApprovalAllowed: true,
                         pairs: ["new", "gray"].map((target) => ({
                             target,
+                            risk: "high",
                             system: "assets",
                             tool: "inventory/lookup",
                             selected: 1,
@@ -470,6 +473,7 @@ try {
         click("Approve subscription for new revision"),
     ]);
     assert.equal(commands.at(-1).Action, "reapprove");
+    assert.equal(commands.at(-1).riskAccepted, true);
     assert.equal(commands.at(-1).ID, "followup");
     assert.equal(commands.at(-1).Grant.Release, "new");
     state.state.Grants.second = {
@@ -494,6 +498,9 @@ try {
     await page.getByLabel("Select reapproval · agent").check();
     await page.getByLabel("Select reapproval · branch").check();
     await click("Preview review impact");
+    await page
+        .getByText("High risk · First approval requires a second reviewer")
+        .waitFor();
     await page.getByText("Linked instances 2 · Linked accounts 1").waitFor();
     await page.getByText(/Canary instances 1 · Write permissions 0/).click();
     await page

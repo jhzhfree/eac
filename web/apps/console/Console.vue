@@ -59,6 +59,7 @@ interface Release {
 }
 interface Grant {
   reviewOf?: string;
+  reviewVote?: { selection: string; until: number };
   Instance: string;
   Account: string;
   Delegate: string;
@@ -179,7 +180,21 @@ const reviewTargets = computed(() =>
 const revisions = computed(() => [
   ...new Set(Object.values(reviewTargets.value)),
 ]);
+interface Decision {
+  risk: "low" | "medium" | "high";
+  stage: "single" | "first" | "second";
+  required: number;
+  selection: string;
+  until?: number;
+}
+const riskLabels = { low: "低风险", medium: "中风险", high: "高风险" };
+const stageLabels = {
+  single: "单人审批",
+  first: "高风险首审，需另一名审核员复核",
+  second: "高风险终审，批准后生效",
+};
 interface ReviewImpact {
+  decision: Decision;
   version: number;
   selected: number;
   instances: number;
@@ -193,6 +208,7 @@ interface ReviewImpact {
     canary: number;
     writes: number;
     remote: boolean;
+    risk: Decision["risk"];
     diff: Analysis;
   }[];
 }
@@ -233,13 +249,8 @@ function reviewBatch(action: string) {
   )
     return;
   if (
-    !confirm(
-      t(action === "batchReapprove" ? "批量批准" : "批量拒绝") +
-        " · " +
-        ids.length +
-        "\n" +
-        groups.join("\n"),
-    )
+    action === "batchRefuse" &&
+    !confirm(t("批量拒绝") + " · " + ids.length + "\n" + groups.join("\n"))
   )
     return;
   if (groups.length === 1) command(action, groups[0], { ids });
@@ -560,26 +571,61 @@ function command(Action: string, ID = "", fields: object = {}) {
       "revokeKey",
       "activate",
       "grant",
-      "reapprove",
     ].includes(Action) &&
     !confirm(t("确认执行") + " " + Action + " · " + ID + "？")
   )
     return;
   run(async () => {
-    const out = (await request("/admin/v1/commands", {
+    const body = {
       Action,
       ID,
       Reason: reason.value,
       Version: s.value?.Version,
       ...fields,
+    };
+    let riskAccepted = false;
+    if (Action === "batchReapprove" || Action === "reapprove") {
+      const query =
+        Action === "reapprove"
+          ? { ID: s.value?.Grants[ID]?.Release, ids: [ID] }
+          : { ID, ...fields };
+      const report = (await request("/admin/v1/review-impact", {
+        ...query,
+        Version: body.Version,
+      })) as ReviewImpact;
+      if (!report.localApprovalAllowed || report.version !== body.Version)
+        throw Error(t("当前选择未通过批准校验"));
+      const d = report.decision;
+      const description = [
+        t(riskLabels[d.risk]),
+        t(stageLabels[d.stage]),
+        ...report.pairs.map(
+          (p) => p.tool + " → " + p.target + " × " + p.selected,
+        ),
+        t("确认已核对风险并继续？"),
+      ].join("\n");
+      if (!confirm(description)) return;
+      riskAccepted = true;
+    }
+    const out = (await request("/admin/v1/commands", {
+      ...body,
+      riskAccepted,
     })) as {
+      decision?: Decision;
       invitation?: string;
       value?: string;
       version: number;
       auditId: number;
     };
     secret.value = out.invitation ?? out.value ?? "";
-    note.value = t("已保存") + " · " + t("审计编号") + " " + out.auditId;
+    note.value =
+      (out.decision?.stage === "first"
+        ? t("首审已记录，授权尚未生效")
+        : t("已保存")) +
+      " · " +
+      t("审计编号") +
+      " " +
+      out.auditId;
     await load();
   });
 }
@@ -1249,6 +1295,10 @@ onMounted(() => {
             {{ t("复审影响分析") }}
           </button>
           <section v-if="preview" aria-live="polite">
+            <p>
+              {{ t(riskLabels[preview.decision.risk]) }} ·
+              {{ t(stageLabels[preview.decision.stage]) }}
+            </p>
             <b
               >{{ t("关联实例数") }} {{ preview.instances }} ·
               {{ t("关联账号数") }} {{ preview.accounts }}</b
@@ -1267,9 +1317,10 @@ onMounted(() => {
               :key="pair.diff.base + pair.target"
             >
               <summary>
-                {{ pair.system }} / {{ pair.tool }} · {{ t("已选复审申请") }}
-                {{ pair.selected }} · {{ t("灰度实例数") }} {{ pair.canary }} ·
-                {{ t("写入授权数") }} {{ pair.writes }}
+                {{ t(riskLabels[pair.risk]) }} · {{ pair.system }} /
+                {{ pair.tool }} · {{ t("已选复审申请") }} {{ pair.selected }} ·
+                {{ t("灰度实例数") }} {{ pair.canary }} · {{ t("写入授权数") }}
+                {{ pair.writes }}
               </summary>
               <p>
                 {{ t("目标修订") }} <code>{{ pair.target }}</code>
@@ -1321,6 +1372,12 @@ onMounted(() => {
           <strong v-if="s.Releases[g.Release]?.Status === 'quarantined'">
             · {{ t("已隔离") }}</strong
           >
+          <p v-if="g.reviewVote && g.Status === 'pending'">
+            {{ t("首审批次") }}
+            <code>{{ g.reviewVote.selection.slice(0, 12) }}</code> ·
+            {{ t("首审到期") }}
+            {{ new Date(g.reviewVote.until * 1000).toLocaleString() }}
+          </p>
           <details v-if="g.reviewOf">
             <summary>
               {{ t("订阅重新审批") }} · {{ t("原订阅") }}

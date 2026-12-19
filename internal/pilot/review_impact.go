@@ -6,6 +6,7 @@ import (
 )
 
 type reviewPair struct {
+	Risk     string       `json:"risk"`
 	Target   string       `json:"target"`
 	System   string       `json:"system"`
 	Tool     string       `json:"tool"`
@@ -35,7 +36,9 @@ func (a *App) reviewImpact(ctx context.Context, u Actor, c Command) (M, error) {
 	if _, e = a.apply(&dry, u, c, now); e != nil {
 		return nil, e
 	}
+	plan := a.decision(&s, c.IDs, now)
 	c.Action = "batchReapprove"
+	c.RiskAccepted = true
 	dry = s
 	_, approvalErr := a.apply(&dry, u, c, now)
 	pairs := []*reviewPair{}
@@ -57,6 +60,7 @@ func (a *App) reviewImpact(ctx context.Context, u Actor, c Command) (M, error) {
 			index[key] = pair
 			pairs = append(pairs, pair)
 		}
+		pair.Risk = stronger(pair.Risk, reviewLevel(pair.Diff.Risk, next.Operation == "submit" && g.Action != "discover", g.Delegate != "", s.Canaries[next.key()][g.Instance] == next.ID, next.Remote != ""))
 		pair.Selected++
 		if s.Canaries[next.key()][g.Instance] == next.ID {
 			pair.Canary++
@@ -67,5 +71,5 @@ func (a *App) reviewImpact(ctx context.Context, u Actor, c Command) (M, error) {
 		instances[g.Instance] = true
 		accounts[[2]string{next.System, g.Account}] = true
 	}
-	return M{"version": s.Version, "selected": len(c.IDs), "instances": len(instances), "accounts": len(accounts), "pairs": pairs, "localApprovalAllowed": approvalErr == nil}, nil
+	return M{"decision": plan, "version": s.Version, "selected": len(c.IDs), "instances": len(instances), "accounts": len(accounts), "pairs": pairs, "localApprovalAllowed": approvalErr == nil}, nil
 }

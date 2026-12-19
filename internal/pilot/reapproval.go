@@ -71,6 +71,7 @@ func (a *App) transition(ctx context.Context, tx pgx.Tx, s *State, c Command, pr
 			continue
 		}
 		old := s.Releases[g.Release]
+		g.Vote = nil
 		g.Status = "superseded"
 		s.Grants[id] = g
 		if deniedSubjects[subject{g.Release, g.Instance, g.Delegate}] || deniedSubjects[subject{next.ID, g.Instance, g.Delegate}] || old.Operation != next.Operation || old.System != next.System || old.key() != next.key() {
@@ -177,7 +178,7 @@ func (a *App) batch(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if g.ReviewOf == "" || g.Status != "pending" || g.Release != rev {
 			return nil, denied
 		}
-		if _, e := a.apply(&copyState, u, Command{ID: id, Action: action, Reason: c.Reason, Grant: Grant{Release: rev}}, now); e != nil {
+		if _, e := a.applyOne(&copyState, u, Command{ID: id, Action: action, Reason: c.Reason, Grant: Grant{Release: rev}}, now); e != nil {
 			return nil, e
 		}
 	}
