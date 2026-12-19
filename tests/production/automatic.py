@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from lab import Lab, REDIS, require
 
 
-def witness(lab: Lab):
+def check_domains(lab: Lab):
     if lab.remote:
         domains = set()
         for role in lab.hosts:
@@ -16,7 +16,12 @@ def witness(lab: Lab):
                        if re.fullmatch(r"eac.domain=[a-zA-Z0-9_.-]+", item)]
             require(len(matches) == 1 and matches[0] not in domains, "missing or duplicate domain")
             domains.add(matches[0])
-    lab.start("witness", REDIS, "redis-server", "--bind", "127.0.0.1",
+
+
+def witness(lab: Lab, role="witness"):
+    if role == "witness":
+        check_domains(lab)
+    lab.start(role, REDIS, "redis-server", "--bind", "127.0.0.1",
               "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction")
 
 
@@ -45,12 +50,17 @@ def claim(lab: Lab, role: str):
     ok = lab.docker("witness", "exec", lab.ids["witness"], "redis-cli", "--raw", "-e",
                     "SET", "decision:" + old, lab.name, "NX", timeout=5)
     require(ok == "OK", "promotion not granted")
+    discard(lab, role, old)
+
+
+def discard(lab: Lab, role: str, old: str):
+    require(lab.ids[role] == old, "changed primary")
     # Do not force removal. A concurrent restart makes this fail closed.
     require(lab.docker(role, "rm", "-v", old) == old, "old primary still recoverable")
     del lab.ids[role]
 
 
-def crash_and_fence(lab: Lab, role: str):
+def inject_crash(lab: Lab, role: str):
     old = lab.ids[role]
     require(lab.docker(role, "inspect", "--format", "{{.Name}}", old) == "/" + lab.name + "-" + role,
             "unexpected test container")
@@ -58,4 +68,8 @@ def crash_and_fence(lab: Lab, role: str):
         monitor = pool.submit(detect, lab, role)
         lab.docker(role, "kill", "--signal=KILL", old)
         monitor.result()
+
+
+def crash_and_fence(lab: Lab, role: str):
+    inject_crash(lab, role)
     claim(lab, role)

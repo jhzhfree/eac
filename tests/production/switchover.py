@@ -31,38 +31,45 @@ def handover(lab: Lab, lsn: str, automatic: bool = False):
         lab.sql("standby", "UPDATE eac_guard SET ready=false WHERE id=1")
 
 
+def setup_db(lab, replicas):
+    lab.database("-c", "wal_level=replica", "-c", "max_wal_senders=4")
+    lab.hosts["migrate"] = lab.hosts["db"]
+    lab.start("migrate", RUNNER, "/eac", "migrate", copies=[(".pilot/eac4", "/eac")],
+              env={"DATABASE_URL": f"postgres://postgres:{lab.password}@db/postgres?sslmode=disable",
+                   "ENVIRONMENT": "test"})
+    lab.run_to_exit("migrate")
+    lab.sql("db", Path("deploy/production/activate.sql").read_text())
+    old_epoch = lab.sql("db", "SELECT epoch FROM eac_guard WHERE ready")
+    require(bool(old_epoch), "missing original epoch")
+    lab.docker("db", "exec", lab.ids["db"], "sh", "-ec",
+               """echo 'host replication postgres all scram-sha-256' >> "$PGDATA/pg_hba.conf" """)
+    lab.sql("db", "SELECT pg_reload_conf()")
+    for role in replicas:
+        lab.start(role, POSTGRES, "-ec", """
+            pg_basebackup -h db -U postgres -D "$PGDATA/replica" -R -X stream
+            pg_verifybackup "$PGDATA/replica"
+            exec postgres -D "$PGDATA/replica"
+            """, options=["--user", "postgres", "--entrypoint", "sh"], env={"PGPASSWORD": lab.password})
+        lab.wait_db(role)
+    sync = "ANY 1 (*)" if len(replicas) > 1 else "*"
+    lab.sql("db", f"ALTER SYSTEM SET synchronous_standby_names='{sync}'")
+    lab.sql("db", "SELECT pg_reload_conf()")
+    for _ in range(30):
+        count = lab.sql("db", """SELECT count(*) FROM pg_stat_replication
+            WHERE state='streaming' AND sync_state IN ('sync','quorum')""")
+        if int(count) == len(replicas):
+            return old_epoch
+        time.sleep(1)
+    raise RuntimeError("missing synchronous standby")
+
+
 def drill(remote: bool, automatic: bool = False):
     roles = ["db", "standby"]
     with Lab(roles + (["witness"] if automatic else []), remote) as lab:
         lab.network()
         if automatic:
             witness(lab)
-        lab.database("-c", "wal_level=replica", "-c", "max_wal_senders=4")
-        lab.hosts["migrate"] = lab.hosts["db"]
-        lab.start("migrate", RUNNER, "/eac", "migrate", copies=[(".pilot/eac4", "/eac")],
-                  env={"DATABASE_URL": f"postgres://postgres:{lab.password}@db/postgres?sslmode=disable",
-                       "ENVIRONMENT": "test"})
-        lab.run_to_exit("migrate")
-        lab.sql("db", Path("deploy/production/activate.sql").read_text())
-        old_epoch = lab.sql("db", "SELECT epoch FROM eac_guard WHERE ready")
-        require(bool(old_epoch), "missing original epoch")
-        lab.docker("db", "exec", lab.ids["db"], "sh", "-ec",
-                   """echo 'host replication postgres all scram-sha-256' >> "$PGDATA/pg_hba.conf" """)
-        lab.sql("db", "SELECT pg_reload_conf()")
-        lab.start("standby", POSTGRES, "-ec", """
-            pg_basebackup -h db -U postgres -D "$PGDATA/replica" -R -X stream
-            pg_verifybackup "$PGDATA/replica"
-            exec postgres -D "$PGDATA/replica"
-            """, options=["--user", "postgres", "--entrypoint", "sh"], env={"PGPASSWORD": lab.password})
-        lab.wait_db("standby")
-        lab.sql("db", "ALTER SYSTEM SET synchronous_standby_names='*'")
-        lab.sql("db", "SELECT pg_reload_conf()")
-        for _ in range(30):
-            if lab.sql("db", "SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND sync_state='sync'") == "1":
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError("no synchronous standby")
+        old_epoch = setup_db(lab, ("standby",))
         start = time.monotonic()
         # Unplanned failure leaves the original gate open at the time of the crash.
         gate = "true" if automatic else "false"

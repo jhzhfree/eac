@@ -137,3 +137,9 @@ auto-failover-test auto-failover-hosts:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
 	python3 -B tests/production/switchover.py --automatic $(if $(filter auto-failover-hosts,$@),--remote)
 	python3 -B tests/production/cache_switch.py --automatic $(if $(filter auto-failover-hosts,$@),--remote)
+
+.PHONY: election-test election-hosts
+election-test election-hosts:
+	mkdir -p .pilot
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
+	python3 -B tests/production/election.py $(if $(filter election-hosts,$@),--remote)

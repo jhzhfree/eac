@@ -24,25 +24,29 @@ def promote(lab, automatic=False):
     require(redis(lab, "replica", "SET proof:fresh 1 NX EX 120") == "OK", "new proof rejected")
 
 
+def setup_cache(lab, roles):
+    for role in roles:
+        lab.start(role, REDIS, "-ec", """
+          exec redis-server --requirepass "$REDISCLI_AUTH" --masterauth "$REDISCLI_AUTH" \
+           --appendonly yes --maxmemory-policy noeviction "$@"
+        """, "sh", *(["--replicaof", "cache", "6379"] if role != "cache" else []),
+                  options=["--entrypoint", "sh", "--user", "redis"],
+                  env={"REDISCLI_AUTH": lab.password})
+    for _ in range(40):
+        if all("master_link_status:up" in redis(lab, r, "INFO replication") for r in roles[1:]):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("cache replica did not synchronize")
+
+
 def drill(remote: bool, automatic: bool = False):
     roles = ["cache", "replica"]
     with Lab(roles + (["witness"] if automatic else []), remote) as lab:
         lab.network()
         if automatic:
             witness(lab)
-        for role in roles:
-            lab.start(role, REDIS, "-ec", """
-              exec redis-server --requirepass "$REDISCLI_AUTH" --masterauth "$REDISCLI_AUTH" \
-               --appendonly yes --maxmemory-policy noeviction "$@"
-            """, "sh", *(["--replicaof", "cache", "6379"] if role == "replica" else []),
-                      options=["--entrypoint", "sh", "--user", "redis"],
-                      env={"REDISCLI_AUTH": lab.password})
-        for _ in range(40):
-            if "master_link_status:up" in redis(lab, "replica", "INFO replication"):
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError("cache replica did not synchronize")
+        setup_cache(lab, roles)
         # WAIT is connection-specific. Both commands must use one client.
         require(redis(lab, "cache", "SET proof:fixture 1 NX EX 120\nWAIT 1 5000") == "OK\n1",
                 "missing replica acknowledgement")
