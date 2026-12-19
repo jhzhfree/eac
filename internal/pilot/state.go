@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"github.com/jhzhfree/eac/internal/zone"
@@ -24,6 +25,7 @@ type Device struct {
 	Credential                                                 iam.Credential
 }
 type Manifest struct {
+	Contract                                           *contract.Spec `json:"contract,omitempty"`
 	System, Service, Tool, Description, Operation, Tag string
 	Source                                             string `json:"source,omitempty"`
 	Pin                                                string `json:"pin,omitempty"`
@@ -66,6 +68,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	rest                                            map[string]*restProfile
 	snapshot                                        atomic.Pointer[snapshot]
 	pendingRead                                     atomic.Pointer[snapshotRead]
 	Strict                                          bool
@@ -373,6 +376,14 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		x := c.Grant
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
+		if rel.Contract != nil {
+			p := a.rest[rel.System]
+			if p == nil || x.Account != p.Account {
+				return nil, denied
+			}
+			ok = true
+			account.Write = p.writes()
+		}
 		if rel.Source != "" && (a.sources[rel.Source] == nil || x.Account != a.sources[rel.Source].Account) {
 			return nil, denied
 		}

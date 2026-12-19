@@ -84,7 +84,7 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 	if g.Delegate != "" {
 		who = g.Delegate
 	}
-	items, e := a.routed(ctx, s, r, g.Account, who, "receipt", c.ID, Input{}, func(ctx context.Context) bool {
+	receipt, e := a.lookupReceipt(ctx, s, r, g.Account, who, c.ID, func(ctx context.Context) bool {
 		next, err := a.state(ctx)
 		if err != nil {
 			return false
@@ -96,9 +96,9 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		return M{"status": "UNKNOWN"}, nil
 	}
 	tag, e := a.DB.Exec(ctx, `WITH changed AS (UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('ticketId',$1::bigint,'status','SUCCESS') FROM changed`, items[0].ID, c.ID, u.ID)
+ INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint,'status','SUCCESS') FROM changed`, receipt, c.ID, u.ID)
 	if e != nil || tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
-	return M{"status": "SUCCESS", "receipt": items[0].ID}, nil
+	return M{"status": "SUCCESS", "receipt": receipt}, nil
 }

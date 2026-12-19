@@ -42,7 +42,8 @@ func TestWrite(t *testing.T) {
 		t.Fatal()
 	}
 	row := object{"subject": "me", "project": "it", "receiptId": float64(1), "requestId": "req", "info": object{"name": "A", "secret": "hidden"}}
-	out, id, e := s.Project(row, "me", "it", "req")
+	scope := ScopeFields{"subject", "project", "requestId", "receiptId"}
+	out, id, e := s.Project(row, "me", "it", "req", scope)
 	raw, _ := json.Marshal(out)
 	if e != nil || id != 1 || string(raw) != `[{"name":"A"}]` {
 		t.Fatal(e)
@@ -50,7 +51,7 @@ func TestWrite(t *testing.T) {
 	for _, k := range []string{"subject", "project", "requestId", "receiptId", "info"} {
 		v := row[k]
 		row[k] = nil
-		if _, _, e = s.Project(row, "me", "it", "req"); e == nil {
+		if _, _, e = s.Project(row, "me", "it", "req", scope); e == nil {
 			t.Fatal(k)
 		}
 		row[k] = v

@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"time"
 )
@@ -19,6 +20,13 @@ func (a *App) review(s State, r Release) M {
 		method = "tools/call"
 	}
 	previous := s.Releases[s.Active[r.key()]]
+	if r.Contract != nil {
+		var fingerprint string
+		if p := a.rest[r.System]; p != nil {
+			fingerprint = p.fingerprint()
+		}
+		return M{"risk": risk, "method": r.Contract.Method, "path": r.Contract.Path, "input": r.Contract.InputSchema(), "output": r.Contract.OutputSchema(), "mapping": r.Contract.Inputs, "zone": s.Systems[r.System].Zone, "connectorRevision": fingerprint, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+	}
 	path := "/tickets"
 	zoneName := s.Systems[r.System].Zone
 	connector := a.Backend.Fingerprint()
@@ -62,7 +70,7 @@ func (a *App) portal(s State, id, delegate string) M {
 	}
 	return rows
 }
-func (a *App) validate(ctx context.Context, u Actor, id string, in Input) (M, error) {
+func (a *App) validate(ctx context.Context, u Actor, id string, data json.RawMessage) (M, error) {
 	if u.Role != "author" && u.Role != "reviewer" {
 		return nil, denied
 	}
@@ -72,8 +80,19 @@ func (a *App) validate(ctx context.Context, u Actor, id string, in Input) (M, er
 	}
 	a.filter(&s, u)
 	r, ok := s.Releases[id]
-	if !ok || !a.current(&s, r) || !in.check(r.Operation) {
+	in, err := r.parseInput(data)
+	if err != nil {
 		return nil, invalid
+	}
+	if !ok || !a.current(&s, r) || !r.accepts(in) {
+		return nil, invalid
+	}
+	if r.Contract != nil {
+		mapped, _ := r.Contract.Bind(in.args)
+		if a.event(ctx, u.ID, "validate", id, M{"mode": "mock", "schema": "passed"}) != nil {
+			return nil, unavailable
+		}
+		return M{"mode": "mock", "schema": "passed", "example": mapped}, nil
 	}
 	sample := ticket.Item{ID: 1, Project: "sample", Requester: "sample", Title: "Sample ticket"}
 	if r.Operation != "list" {
@@ -117,6 +136,9 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 		return denied
 	}
 	rel := s.Releases[c.ID]
+	if rel.Contract != nil {
+		return a.rest[rel.System].probe(ctx)
+	}
 	found := false
 	for name, acct := range a.Accounts {
 		if !acct.Write {

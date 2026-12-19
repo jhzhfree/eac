@@ -1,0 +1,245 @@
+package pilot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/jhzhfree/eac/internal/contract"
+)
+
+// Only deployment configuration can bind a system to a host and credential.
+// Routes map exact "METHOD /template" entries to a receipt prefix for writes.
+type restProfile struct {
+	Scope                                                                 contract.ScopeFields
+	Idempotent                                                            bool
+	Endpoint, Network, Account, Project, Auth, SecretRef, Version, Health string
+	Routes                                                                map[string]string
+	backend                                                               *Backend
+	secret                                                                string
+}
+
+var fixedPath = regexp.MustCompile("^(/[a-zA-Z0-9_-]+)+$")
+
+// RegisterREST installs independent credentials and connection pools before serving.
+func (a *App) RegisterREST(config, secrets string) error {
+	var profiles map[string]*restProfile
+	var vault map[string]string
+	if !contract.Unique([]byte(config), false) || decode(strings.NewReader(config), &profiles) != nil || decode(strings.NewReader(secrets), &vault) != nil || len(profiles) == 0 {
+		return invalid
+	}
+	used := map[string]bool{}
+	for sys, p := range profiles {
+		if p == nil || !valid(sys, p.Account, p.Project, p.SecretRef, p.Version) || p.Auth != "bearer" && p.Auth != "apiKey" || !strings.HasPrefix(p.Endpoint, "https://") || strings.ContainsAny(p.Endpoint, "?#") || !fixedPath.MatchString(p.Health) || len(p.Routes) == 0 || used[p.Account] || used[p.SecretRef] {
+			return invalid
+		}
+		if p.Scope == (contract.ScopeFields{}) {
+			p.Scope = contract.ScopeFields{Subject: "subject", Project: "project", RequestID: "requestId", ReceiptID: "receiptId"}
+		}
+		if !p.Scope.Valid() {
+			return invalid
+		}
+		if _, ok := a.Accounts[p.Account]; ok {
+			return invalid
+		}
+		used[p.Account] = true
+		used[p.SecretRef] = true
+		p.secret = vault[p.SecretRef]
+		if len(p.secret) < 32 || strings.ContainsAny(p.secret, " \r\n\t") {
+			return invalid
+		}
+		p.backend = &Backend{Endpoint: p.Endpoint, Network: p.Network, Environment: a.Backend.Environment, Zone: a.Backend.Zone, Writes: a.Backend.Writes}
+		if p.backend.Init() != nil {
+			return invalid
+		}
+		for k, prefix := range p.Routes {
+			method, path, ok := strings.Cut(k, " ")
+			if !ok || !strings.HasPrefix(path, "/") || len(path) > 256 || method == "GET" && prefix != "" || method != "GET" && (!p.Idempotent || !fixedPath.MatchString(prefix) || len(prefix) > 200) {
+				return invalid
+			}
+			switch method {
+			case "GET", "POST", "PUT", "PATCH", "DELETE":
+			default:
+				return invalid
+			}
+		}
+	}
+	a.rest = profiles
+	return nil
+}
+func (p *restProfile) writes() bool {
+	for _, prefix := range p.Routes {
+		if prefix != "" && p.backend.Writes {
+			return true
+		}
+	}
+	return false
+}
+func (s *restProfile) fingerprint() string {
+	return digest([]any{"rest-v1", s, s.backend.Fingerprint()})
+}
+func restOperation(spec *contract.Spec) string {
+	if spec.Method == "GET" {
+		return "list"
+	}
+	return "create"
+}
+func (a *App) restRevision(m Manifest, x System) string {
+	p := a.rest[m.System]
+	if p == nil || m.Source != "" || m.Pin != "" || x.Zone != p.backend.Zone || x.Environment != p.backend.Environment || m.Operation != restOperation(m.Contract) || m.Contract.Validate() != nil {
+		return ""
+	}
+	if _, ok := p.Routes[m.Contract.Method+" "+m.Contract.Path]; !ok || m.Operation != "list" && !p.backend.Writes {
+		return ""
+	}
+	return digest([]any{m, x, p.fingerprint()})
+}
+func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string) (*http.Response, error) {
+	var payload []byte
+	if len(b.Body) > 0 {
+		payload, _ = json.Marshal(b.Body)
+	}
+	req, e := http.NewRequestWithContext(ctx, method, p.Endpoint+b.Path, bytes.NewReader(payload))
+	if e != nil {
+		return nil, invalid
+	}
+	req.URL.RawQuery = b.Query.Encode()
+	for k, v := range b.Headers {
+		req.Header.Set(k, v)
+	}
+	if p.Auth == "apiKey" {
+		req.Header.Set("X-API-Key", p.secret)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+p.secret)
+	}
+	req.Header.Set("Accept", "application/json")
+	if who != "" {
+		req.Header.Set("X-EAC-Subject", who)
+		req.Header.Set("X-EAC-Project", p.Project)
+		req.Header.Set("X-EAC-Request-Id", id)
+	}
+	if method != "GET" {
+		req.Header.Set("Idempotency-Key", id)
+		if len(payload) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+	}
+	resp, e := p.backend.Execute(req)
+	if e != nil {
+		return nil, downstream
+	}
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		resp.Body.Close()
+		return nil, business
+	}
+	if resp.StatusCode != 200 && resp.StatusCode != 201 {
+		resp.Body.Close()
+		return nil, downstream
+	}
+	return resp, nil
+}
+func (p *restProfile) probe(ctx context.Context) error {
+	resp, e := p.request(ctx, "GET", contract.Request{Path: p.Health}, "", "")
+	if e != nil {
+		return e
+	}
+	resp.Body.Close()
+	return nil
+}
+func (a *App) executeREST(ctx context.Context, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
+	p := a.rest[r.System]
+	s := r.Contract
+	if p == nil || account != p.Account || !valid(who, id) || s == nil {
+		return nil, 0, denied
+	}
+	method := s.Method
+	prefix, ok := p.Routes[method+" "+s.Path]
+	if !ok || method != "GET" && (!p.backend.Writes || prefix == "") {
+		return nil, 0, denied
+	}
+	var b contract.Request
+	if lookup {
+		if prefix == "" {
+			return nil, 0, denied
+		}
+		method = "GET"
+		b.Path = prefix + "/" + id
+	} else {
+		var err error
+		b, err = s.Bind(args)
+		if err != nil {
+			return nil, 0, invalid
+		}
+	}
+	resp, e := p.request(ctx, method, b, who, id)
+	if e != nil {
+		return nil, 0, e
+	}
+	defer resp.Body.Close()
+	typ, _, e := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if e != nil || typ != "application/json" {
+		return nil, 0, downstream
+	}
+	const limit = 1 << 20
+	data, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var raw any
+	if e != nil || len(data) > limit || !contract.Unique(data, false) || json.Unmarshal(data, &raw) != nil {
+		return nil, 0, downstream
+	}
+	rows, receipt, e := s.Project(raw, who, p.Project, id, p.Scope)
+	if e != nil {
+		return nil, 0, downstream
+	}
+	return rows, receipt, nil
+}
+func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, who, id string, check func(context.Context) bool) (int64, error) {
+	if r.Contract != nil {
+		if !check(ctx) {
+			return 0, denied
+		}
+		_, n, e := a.executeREST(ctx, r, account, who, id, nil, true)
+		return n, e
+	}
+	rows, e := a.routed(ctx, s, r, account, who, "receipt", id, Input{}, check)
+	if e != nil {
+		return 0, e
+	}
+	if len(rows) != 1 {
+		return 0, downstream
+	}
+	return rows[0].ID, nil
+}
+func (r Release) accepts(in Input) bool {
+	if r.Contract == nil {
+		return in.args == nil && in.check(r.Operation)
+	}
+	if r.Operation == "list" && in.Key != "" || r.Operation != "list" && !valid(in.Key) {
+		return false
+	}
+	_, e := r.Contract.Bind(in.args)
+	return e == nil
+}
+func (r Release) parseInput(data []byte) (Input, error) {
+	var in Input
+	if r.Contract == nil {
+		err := decode(bytes.NewReader(data), &in)
+		return in, err
+	}
+	if !contract.Unique(data, false) || json.Unmarshal(data, &in.args) != nil || in.args == nil {
+		return Input{}, invalid
+	}
+	if k, ok := in.args["key"]; ok {
+		key, ok := k.(string)
+		if !ok || !valid(key) {
+			return Input{}, invalid
+		}
+		in.Key = key
+		delete(in.args, "key")
+	}
+	return in, nil
+}

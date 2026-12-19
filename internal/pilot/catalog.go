@@ -3,6 +3,7 @@ package pilot
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"net/http"
 	"strings"
@@ -45,12 +46,20 @@ func inspect(v any, depth int) bool {
 }
 
 type importRequest struct {
+	Dynamic                      bool
 	Document                     json.RawMessage
 	System, Service, OperationID string
 	Version                      int
 }
 
 func parseDocument(in importRequest) (Manifest, error) {
+	if in.Dynamic {
+		spec, e := contract.Import(in.Document, in.OperationID)
+		if e != nil || !valid(in.Service, in.System, in.OperationID) {
+			return Manifest{}, invalid
+		}
+		return Manifest{System: in.System, Service: in.Service, Tool: in.OperationID, Operation: restOperation(spec), Tag: "openapi", Description: "REST " + in.OperationID, Contract: spec}, nil
+	}
 	var raw map[string]any
 	var doc struct {
 		OpenAPI string
@@ -96,6 +105,9 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	var in importRequest
 	if decode(r.Body, &in) != nil {
 		return nil, invalid
+	}
+	if a.rest[in.System] != nil {
+		in.Dynamic = true
 	}
 	m, e := parseDocument(in)
 	if e != nil {
@@ -148,11 +160,11 @@ func (a *App) assets(s State, p Identity, service, method string, params json.Ra
 		resources = append(resources, M{"uri": uri, "name": name, "mimeType": "application/json"})
 		prompts = append(prompts, M{"name": name, "description": "Explain the approved read operation"})
 		if method == "resources/read" && q.URI == uri {
-			data, _ := json.Marshal(M{"revision": r.ID, "tool": name, "inputSchema": schema("list")})
+			data, _ := json.Marshal(M{"revision": r.ID, "tool": name, "inputSchema": tool["inputSchema"], "outputSchema": tool["outputSchema"]})
 			return M{"contents": []M{{"uri": uri, "text": string(data), "mimeType": "application/json"}}}, nil
 		}
 		if method == "prompts/get" && q.Name == name && len(q.Arguments) == 0 {
-			return M{"messages": []M{{"role": "user", "content": M{"type": "text", "text": "Use " + name + " to summarize only tickets accessible to this identity. Do not include credentials."}}}}, nil
+			return M{"messages": []M{{"role": "user", "content": M{"type": "text", "text": "Use " + name + " to summarize only records accessible to this identity. Do not include credentials."}}}}, nil
 		}
 	}
 	switch method {

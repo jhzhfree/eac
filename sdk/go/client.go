@@ -1,4 +1,4 @@
-// Package eac implements the stateless EAC ticket profile.
+// Package eac implements the stateless EAC REST and MCP clients.
 package eac
 
 import (
@@ -21,11 +21,13 @@ type Client struct {
 
 // Result exposes the durable call identity across both protocols.
 type Result struct {
-	ID       string          `json:"invocationId"`
-	Status   string          `json:"status"`
-	TicketID int64           `json:"ticketId"`
-	Items    json.RawMessage `json:"items"`
-	Ref      string          `json:"resultRef"`
+	ReceiptID int64           `json:"receiptId"`
+	Records   json.RawMessage `json:"records"`
+	ID        string          `json:"invocationId"`
+	Status    string          `json:"status"`
+	TicketID  int64           `json:"ticketId"`
+	Items     json.RawMessage `json:"items"`
+	Ref       string          `json:"resultRef"`
 }
 
 var name = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")

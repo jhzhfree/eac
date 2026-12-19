@@ -20,7 +20,7 @@ func TestReviewedScope(t *testing.T) {
 		return o["id"].(string)
 	}
 	run("author", Command{Action: "system", System: System{"itsm", "desk", "owner", "ops", "test", "desk"}})
-	rel := run("author", Command{Action: "candidate", Manifest: Manifest{"itsm", "svc", "new", "new ticket", "create", "IT", "", ""}})
+	rel := run("author", Command{Action: "candidate", Manifest: Manifest{System: "itsm", Service: "svc", Tool: "new", Description: "new ticket", Operation: "create", Tag: "IT"}})
 	if _, e := a.apply(&s, Actor{"author", "reviewer"}, Command{Action: "approve", ID: rel, Reason: "test"}, time.Now()); e != denied {
 		t.Fatal("self approval")
 	}

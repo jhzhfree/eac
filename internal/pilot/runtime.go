@@ -22,11 +22,13 @@ func (p Identity) valid(s State) bool {
 }
 
 type Result struct {
-	Ref     string        `json:"resultRef,omitempty"`
-	ID      string        `json:"invocationId"`
-	Status  string        `json:"status"`
-	Receipt int64         `json:"ticketId,omitempty"`
-	Items   []ticket.Item `json:"items,omitempty"`
+	Records   *[]M          `json:"records,omitempty"`
+	ReceiptID int64         `json:"receiptId,omitempty"`
+	Ref       string        `json:"resultRef,omitempty"`
+	ID        string        `json:"invocationId"`
+	Status    string        `json:"status"`
+	Receipt   int64         `json:"ticketId,omitempty"`
+	Items     []ticket.Item `json:"items,omitempty"`
 }
 
 var mismatch = errors.New("IDEMPOTENCY_CONFLICT")
@@ -50,7 +52,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if !ok || !p.valid(s) || !a.current(&s, r) {
 		return out, denied
 	}
-	if !in.check(r.Operation) {
+	if !r.accepts(in) || r.Contract != nil && ctx.Value(asyncKey{}) == true {
 		return out, invalid
 	}
 	if e = a.admit(ctx, p.ID, key, r.Operation == "list" && ctx.Value(asyncKey{}) != true); e != nil {
@@ -61,6 +63,9 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		who = p.Delegate
 	}
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
+	if r.Contract != nil {
+		hash = digest([]any{hash, in.args})
+	}
 	if r.Operation == "submit" || r.Operation == "list" && ctx.Value(asyncKey{}) == true {
 		return a.enqueue(ctx, p, s, r, gid, in, hash)
 	}
@@ -82,6 +87,9 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		return Result{}, mismatch
 	}
 	if out.ID != id {
+		if r.Contract != nil {
+			out.ReceiptID, out.Receipt = out.Receipt, 0
+		}
 		return out, nil
 	}
 	out.Status = "DENIED"
@@ -89,10 +97,14 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	info["status"] = out.Status
-	info["ticketId"] = out.Receipt
+	if r.Contract != nil {
+		info["receiptId"] = out.ReceiptID
+	} else {
+		info["ticketId"] = out.Receipt
+	}
 	tag, err := a.DB.Exec(final, `WITH finished AS (
  UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='RUNNING' RETURNING id
- ) INSERT INTO events(actor,action,target,detail) SELECT $4,'result',id,$5::jsonb FROM finished`, out.Status, out.Receipt, id, p.ID, info)
+ ) INSERT INTO events(actor,action,target,detail) SELECT $4,'result',id,$5::jsonb FROM finished`, out.Status, out.Receipt+out.ReceiptID, id, p.ID, info)
 	if err != nil || tag.RowsAffected() != 1 {
 		return Result{}, unavailable
 	}
@@ -113,7 +125,11 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if !a.issuerAvailable(ctx) {
 		return unavailable
 	}
-	failures, err := a.Cache.Get(ctx, "failures").Int()
+	circuit := "failures"
+	if r.Contract != nil {
+		circuit += ":rest:" + r.System
+	}
+	failures, err := a.Cache.Get(ctx, circuit).Int()
 	if (err != nil && !errors.Is(err, redis.Nil)) || failures >= 5 {
 		return unavailable
 	}
@@ -124,6 +140,28 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	latest, current, _, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
 	if !ok || s.PolicyID != policy || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
+	}
+	if r.Contract != nil {
+		rows, receipt, e := a.executeREST(ctx, r, g.Account, who, out.ID, in.args, false)
+		if e != nil {
+			out.Status = "FAILED"
+			if e == downstream {
+				a.Cache.Incr(ctx, circuit)
+				a.Cache.Expire(ctx, circuit, 15*time.Second)
+			}
+			if e == downstream && r.Operation != "list" {
+				out.Status = "UNKNOWN"
+				return nil
+			}
+			return e
+		}
+		out.Status = "SUCCESS"
+		if failures > 0 {
+			a.Cache.Del(ctx, circuit)
+		}
+		out.ReceiptID = receipt
+		out.Records = &rows
+		return nil
 	}
 	if r.Source != "" {
 		f := a.sources[r.Source]
@@ -229,16 +267,20 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 		if p.Delegate != "" {
 			who = p.Delegate
 		}
-		items, e := a.routed(ctx, s, r, g.Account, who, "receipt", id, Input{}, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
-		if e == nil && len(items) == 1 {
-			x.Receipt = items[0].ID
+		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, who, id, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
+		if e == nil {
+			x.Receipt = receipt
 			x.Status = "SUCCESS"
 			_, e = a.DB.Exec(ctx, `WITH changed AS(UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('ticketId',$1::bigint) FROM changed`, x.Receipt, id, p.ID)
+ INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint) FROM changed`, x.Receipt, id, p.ID)
 			if e != nil {
 				return Result{}, unavailable
 			}
 		}
+	}
+	if r.Contract != nil {
+		x.ReceiptID, x.Receipt = x.Receipt, 0
+		return x, nil
 	}
 	var has bool
 	if a.DB.QueryRow(ctx, "SELECT result_data IS NOT NULL AND result_until>now() FROM calls WHERE id=$1", id).Scan(&has) != nil {

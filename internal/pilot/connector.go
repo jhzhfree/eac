@@ -58,6 +58,7 @@ var downstream = errors.New("DOWNSTREAM_FAILURE")
 var business = errors.New("BUSINESS_DENIED")
 
 type Input struct {
+	args  M
 	Title string `json:"title,omitempty"`
 	Key   string `json:"key,omitempty"`
 	Page  int    `json:"page,omitempty"`

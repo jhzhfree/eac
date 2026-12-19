@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/iam"
 	"io"
 	"net/http"
@@ -217,7 +218,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	case "/admin/v1/validate":
 		var test struct {
 			ID    string
-			Input Input
+			Input json.RawMessage
 		}
 		if decode(r.Body, &test) != nil {
 			reject(invalid)
@@ -279,7 +280,15 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		for name, x := range a.Accounts {
 			accounts[name] = M{"project": x.Project, "write": x.Write}
 		}
-		write(w, 200, M{"reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+		profiles := M{}
+		for sys, p := range a.rest {
+			if scope := a.scope(u); scope != "" && scope != sys {
+				continue
+			}
+			accounts[p.Account] = M{"project": p.Project, "write": p.writes(), "system": sys}
+			profiles[sys] = M{"routes": p.Routes, "account": p.Account, "revision": p.fingerprint(), "auth": p.Auth}
+		}
+		write(w, 200, M{"rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
 		if u.Role != "reviewer" || a.scope(u) != "" {
 			reject(denied)
@@ -290,7 +299,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			reject(invalid)
 			return
 		}
-		if _, ok := a.Accounts[body.Account]; !ok {
+		var profile *restProfile
+		for _, p := range a.rest {
+			if p.Account == body.Account {
+				profile = p
+			}
+		}
+		if _, ok := a.Accounts[body.Account]; !ok && profile == nil {
 			reject(invalid)
 			return
 		}
@@ -298,14 +313,21 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			reject(unavailable)
 			return
 		}
-		if _, e := a.send(ctx, body.Account, "", "probe", "", Input{}); e != nil {
+		var probeErr error
+		if profile != nil {
+			probeErr = profile.probe(ctx)
+		} else {
+			_, probeErr = a.send(ctx, body.Account, "", "probe", "", Input{})
+		}
+		if e := probeErr; e != nil {
 			reject(e)
 			return
 		}
 		write(w, 200, M{"mode": "read-only", "ok": true})
 	default:
 		var c Command
-		if decode(r.Body, &c) != nil {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &c) != nil {
 			reject(invalid)
 			return
 		}
@@ -369,7 +391,12 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 			}
 		}
 		if !skip {
-			items = append(items, M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}})
+			item := M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}}
+			if r.Contract != nil {
+				item["inputSchema"] = r.Contract.InputSchema()
+				item["outputSchema"] = r.Contract.OutputSchema()
+			}
+			items = append(items, item)
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i]["name"].(string) < items[j]["name"].(string) })
@@ -430,8 +457,18 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		a.rpc(w, r, s, p, service)
 		return
 	default:
+		rel := s.Releases[s.route(service+"/"+r.PathValue("tool"), p.ID)]
 		var in Input
-		if decode(r.Body, &in) != nil {
+		if rel.Contract == nil {
+			e = decode(r.Body, &in)
+		} else {
+			var raw []byte
+			raw, e = io.ReadAll(r.Body)
+			if e == nil {
+				in, e = rel.parseInput(raw)
+			}
+		}
+		if e != nil {
 			a.reject(w, r, p.ID, invalid)
 			return
 		}
@@ -501,8 +538,16 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			Name      string
 			Arguments json.RawMessage
 		}
-		var in Input
-		if json.Unmarshal(m.Params, &params) != nil || !valid(params.Name) || len(params.Arguments) > 0 && decode(bytes.NewReader(params.Arguments), &in) != nil {
+		if json.Unmarshal(m.Params, &params) != nil || !valid(params.Name) {
+			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
+			break
+		}
+		rel := s.Releases[s.route(service+"/"+params.Name, p.ID)]
+		if len(params.Arguments) == 0 {
+			params.Arguments = json.RawMessage("{}")
+		}
+		in, err := rel.parseInput(params.Arguments)
+		if err != nil {
 			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
 			break
 		}
@@ -512,7 +557,11 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			a.event(r.Context(), p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": e.Error()})
 			raw = []byte(e.Error())
 		}
-		reply["result"] = M{"content": []M{{"type": "text", "text": string(raw)}}, "isError": e != nil}
+		result := M{"content": []M{{"type": "text", "text": string(raw)}}, "isError": e != nil}
+		if rel.Contract != nil && e == nil {
+			result["structuredContent"] = x
+		}
+		reply["result"] = result
 	default:
 		reply["error"] = M{"code": -32601, "message": "Method not found"}
 	}

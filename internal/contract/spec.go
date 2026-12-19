@@ -229,8 +229,33 @@ func at(v any, path string) any {
 	return v
 }
 
+// ScopeFields selects deployment-approved ownership and receipt attributes.
+type ScopeFields struct {
+	Subject   string `json:"subject"`
+	Project   string `json:"project"`
+	RequestID string `json:"requestId"`
+	ReceiptID string `json:"receiptId"`
+}
+
+// Valid requires distinct, bounded selectors.
+func (f ScopeFields) Valid() bool {
+	seen := map[string]bool{}
+	for _, path := range []string{f.Subject, f.Project, f.RequestID, f.ReceiptID} {
+		if seen[path] || len(path) > 128 {
+			return false
+		}
+		seen[path] = true
+		for _, k := range strings.Split(path, ".") {
+			if !name.MatchString(k) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Project fails the whole response on a scope or type mismatch, including receipts.
-func (s Spec) Project(raw any, who, project, id string) ([]object, int64, error) {
+func (s Spec) Project(raw any, who, project, id string, scope ScopeFields) ([]object, int64, error) {
 	v := at(raw, s.Root)
 	rows := []any{v}
 	if s.Many {
@@ -241,15 +266,17 @@ func (s Spec) Project(raw any, who, project, id string) ([]object, int64, error)
 		}
 	}
 	out := make([]object, 0, len(rows))
+	// Keep JSON-RPC structured and escaped text results within the SDK response limit.
+	remaining := 20 << 10
 	var receipt int64
 	for _, row := range rows {
 		m, ok := row.(object)
-		if !ok || who == "" || project == "" || m["subject"] != who || m["project"] != project {
+		if !ok || who == "" || project == "" || at(m, scope.Subject) != who || at(m, scope.Project) != project {
 			return nil, 0, bad
 		}
 		if s.Method != "GET" {
-			n, ok := m["receiptId"].(float64)
-			if !ok || !value("integer", n) || n <= 0 || id == "" || m["requestId"] != id {
+			n, ok := at(m, scope.ReceiptID).(float64)
+			if !ok || !value("integer", n) || n <= 0 || id == "" || at(m, scope.RequestID) != id {
 				return nil, 0, bad
 			}
 			receipt = int64(n)
@@ -261,6 +288,11 @@ func (s Spec) Project(raw any, who, project, id string) ([]object, int64, error)
 				return nil, 0, bad
 			}
 			x[k] = v
+		}
+		encoded, _ := json.Marshal(x)
+		remaining -= len(encoded) + 1
+		if remaining < 0 {
+			return nil, 0, bad
 		}
 		out = append(out, x)
 	}

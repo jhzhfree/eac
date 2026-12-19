@@ -128,6 +128,12 @@ func (f *Source) read(ctx context.Context, who, project string, in Input) ([]tic
 	return x.Items, nil
 }
 func (a *App) revision(m Manifest, x System) string {
+	if m.Contract != nil {
+		return a.restRevision(m, x)
+	}
+	if a.rest[m.System] != nil || a.Backend.Endpoint == "" && m.Source == "" && len(a.rest) > 0 {
+		return ""
+	}
 	parts := []any{m, x, a.Backend.Fingerprint()}
 	if x.Zone != a.Backend.Zone {
 		b, ok := a.Hub.Route(x.Zone)
