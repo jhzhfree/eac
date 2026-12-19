@@ -2,5 +2,8 @@ services:
   eac:
     environment:
       EAC_BAO: ${EAC_BAO:?set OpenBao configuration}
+      EAC_LEASE_DIR: /var/lib/eac/leases
+      EAC_LEASE_KEY_FILE: /run/eac/bao/queue.key
     volumes:
+      - ${EAC_LEASE_DIR:?set private persistent queue directory}:/var/lib/eac/leases:rw
       - ${EAC_BAO_DIR:?set token directory}:/run/eac/bao:ro

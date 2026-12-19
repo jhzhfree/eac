@@ -1,14 +1,27 @@
 package pilot
 
 import (
+	"bytes"
 	"encoding/json"
 	"github.com/jhzhfree/eac/internal/iam"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
+
+func openTestQueue(t *testing.T, a *App) {
+	t.Helper()
+	key := t.TempDir() + "/key"
+	dir := t.TempDir()
+	if os.Chmod(dir, 0700) != nil || os.WriteFile(key, []byte(iam.ID()), 0600) != nil || a.OpenLeaseQueue(dir, key) != nil {
+		t.Fatal("queue")
+	}
+	f := a.bao.queue.dir
+	t.Cleanup(func() { f.Close() })
+}
 
 func mockBao(t *testing.T, a *App, handler http.HandlerFunc) {
 	t.Helper()
@@ -21,6 +34,7 @@ func mockBao(t *testing.T, a *App, handler http.HandlerFunc) {
 	if err := a.RegisterBao(string(cfg)); err != nil {
 		t.Fatal(err)
 	}
+	openTestQueue(t, a)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Vault-Token") != token {
 			t.Error("token")
@@ -80,9 +94,59 @@ func TestBao(t *testing.T) {
 	if len(a.bao.pending) != 1 {
 		t.Fatal("pending")
 	}
+	q := a.bao.queue
+	dir := q.dir.Name()
+	entries, e := os.ReadDir(dir)
+	if e != nil || len(entries) != 1 {
+		t.Fatal("journal")
+	}
+	path := filepath.Join(dir, entries[0].Name())
+	raw, e := os.ReadFile(path)
+	if e != nil || bytes.Contains(raw, []byte(secret)) || bytes.Contains(raw, []byte("apps/creds/reader")) {
+		t.Fatal("plaintext")
+	}
+	cfg, _ := json.Marshal(a.bao.cfg)
+	old := a.bao
+	if a.RegisterBao(string(cfg)) != nil {
+		t.Fatal("restart")
+	}
+	a.bao.backend = old.backend
+	key := t.TempDir() + "/key"
+	if os.WriteFile(key, []byte(q.codec.StorageKey), 0600) != nil || a.OpenLeaseQueue(dir, key) == nil {
+		t.Fatal("exclusive lock")
+	}
+	q.dir.Close()
+	if a.OpenLeaseQueue(dir, old.cfg.TokenFile) == nil {
+		t.Fatal("wrong key")
+	}
+	if a.OpenLeaseQueue(dir, key) != nil || len(a.bao.pending) != 1 {
+		t.Fatal("recovery")
+	}
+	recoveredDir := a.bao.queue.dir
+	defer recoveredDir.Close()
 	a.bao.retry(t.Context())
+	if entries, e = os.ReadDir(dir); e != nil || len(entries) != 0 {
+		t.Fatal("ack")
+	}
 	if revokes.Load() != 2 || len(a.bao.slots) != 0 || len(a.bao.pending) != 0 {
 		t.Fatal("retry")
+	}
+	// Simulate a crash before the request defer runs.
+	if _, e = resolve(); e != nil {
+		t.Fatal(e)
+	}
+	if len(a.bao.pending) != 0 {
+		t.Fatal("in-use lease queued early")
+	}
+	recoveredDir.Close()
+	if a.RegisterBao(string(cfg)) != nil || a.OpenLeaseQueue(dir, key) != nil {
+		t.Fatal("restart before finish")
+	}
+	defer a.bao.queue.dir.Close()
+	a.bao.backend = old.backend
+	a.bao.retry(t.Context())
+	if revokes.Load() != 3 || len(a.bao.slots) != 0 {
+		t.Fatal("in-flight recovery")
 	}
 	b.Project = "other"
 	if _, e = resolve(); e == nil {
@@ -107,6 +171,7 @@ func TestBaoLive(t *testing.T) {
 	if err := a.RegisterBao(string(cfg)); err != nil {
 		t.Fatal(err)
 	}
+	openTestQueue(t, &a)
 	b := AccountBinding{System: "assets", Name: "service", Auth: "bearer", Project: "ops", Version: "bao:1"}
 	p := a.rest["assets"].bind(b)
 	first, e := a.resolve(t.Context(), p)

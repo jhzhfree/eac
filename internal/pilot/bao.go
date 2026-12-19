@@ -29,6 +29,7 @@ type baoConfig struct {
 	Roles                               map[string]leaseRole
 }
 type baoClient struct {
+	queue   *leaseQueue
 	cfg     baoConfig
 	backend *Backend
 	mu      sync.Mutex
@@ -165,7 +166,7 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	binding := p.binding
 	role := strings.TrimPrefix(binding.Version, "lease:")
 	r, ok := b.cfg.Roles[role]
-	if !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
+	if b.queue == nil || !ok || r.System != binding.System || r.Name != p.Account || r.Auth != p.Auth || r.Project != p.Project || r.Write != binding.Write || r.Endpoint != p.Endpoint {
 		return nil, denied
 	}
 	select {
@@ -185,20 +186,20 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	}
 	member := *p
 	member.secret, _ = result.Data[r.Field].(string)
-	member.release = func() {
+	expiry := time.Now().Add(time.Duration(min(max(result.Duration, 30), 86400)) * time.Second)
+	member.release = sync.OnceFunc(func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		if b.revoke(c, result.ID) {
+		if b.revoke(c, result.ID) && b.queue.ack(result.ID) {
 			<-b.slots
 			return
 		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if _, dup := b.pending[result.ID]; dup {
-			<-b.slots
-		}
-		b.pending[result.ID] = time.Now().Add(time.Duration(min(max(result.Duration, 60), 86400)) * time.Second)
-		log.Print("credential.revoke.pending")
+		b.deferLease(result.ID, expiry)
+	})
+	if b.queue.store(result.ID, expiry) != nil {
+		log.Print("credential.queue.writeFailed")
+		member.release()
+		return nil, unavailable
 	}
 	if result.Duration < 30 || result.Duration > 86400 || !validSecret(member.secret) || len(member.secret) > 8192 {
 		member.release()
@@ -221,11 +222,12 @@ func (b *baoClient) retry(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !b.revoke(ctx, id) {
+		if !b.revoke(ctx, id) || !b.queue.ack(id) {
 			if time.Now().Before(expiry) {
 				continue
 			}
 			log.Print("credential.revoke.unconfirmed")
+			continue
 		}
 		b.mu.Lock()
 		delete(b.pending, id)
@@ -239,6 +241,7 @@ func (a *App) RunLeaseCleanup(ctx context.Context) {
 	if a.bao == nil {
 		return
 	}
+	a.bao.retry(ctx)
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
