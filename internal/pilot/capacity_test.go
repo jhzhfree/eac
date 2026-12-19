@@ -221,68 +221,74 @@ func TestReplicaTraffic(t *testing.T) {
 				}
 			}
 			t.Logf("phase=%d shared=%v slot_limit=%d", phase, pacer == nil, cap(slots[0]))
-			blocked := 0
-			var clock catchupClock
-			if catchup > 0 {
-				clock.interval = time.Second / time.Duration(catchup)
-			}
+			var blocked atomic.Int64
 			start := time.Now()
-			for i := range count {
-				due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
-				time.Sleep(time.Until(clock.target(due)))
-				clock.sent(time.Now())
-				sem := slots[i%len(slots)]
-				// Raw mode retains the original immediate drop. The paced
-				// producer can hold one pending admission, never an extra worker.
-				select {
-				case sem <- struct{}{}:
-				default:
-					blocked++
-					if pacer == nil {
-						continue
-					}
-					budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+			lanes := 1
+			if pacer != nil {
+				lanes = len(servers)
+			}
+			produce(lanes, func(first, stride int) {
+				var clock catchupClock
+				if catchup > 0 {
+					clock.interval = time.Second / time.Duration(catchup)
+				}
+				for i := first; i < count; i += stride {
+					due := start.Add(time.Duration(i) * time.Second / time.Duration(rps))
+					time.Sleep(time.Until(clock.target(due)))
+					clock.sent(time.Now())
+					sem := slots[i%len(slots)]
+					// Raw mode retains the original immediate drop. The paced
+					// producer holds at most one pending admission per replica.
 					select {
 					case sem <- struct{}{}:
-						cancel()
-					case <-budget.Done():
-						cancel()
-						samples[i].status = -3
-						continue
-					}
-				}
-				if pacer != nil {
-					budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
-					err := pacer.Wait(budget)
-					cancel()
-					if err != nil {
-						<-sem
-						samples[i].status = -3
-						continue
-					}
-				}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer func() { <-sem }()
-					var stages stageTimes
-					late := time.Since(due)
-					reqCtx, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
-					defer cancel()
-					status, data, platform := call(reqCtx, i, "/v1/call/desk/list", "{}", &stages)
-					stages[launchStage] = late
-					elapsed := time.Since(due)
-					if status == 200 {
-						var out Result
-						if stages[backendStage] <= 0 || platform <= 0 || platform > elapsed || json.Unmarshal(data, &out) != nil || out.Status != "SUCCESS" || len(out.Items) != 10 {
-							status = -1
+					default:
+						blocked.Add(1)
+						if pacer == nil {
+							continue
+						}
+						budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+						select {
+						case sem <- struct{}{}:
+							cancel()
+						case <-budget.Done():
+							cancel()
+							samples[i].status = -3
+							continue
 						}
 					}
-					samples[i] = sample{stages, elapsed, platform, status}
-				}()
-			}
+					if pacer != nil {
+						budget, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+						err := pacer.Wait(budget)
+						cancel()
+						if err != nil {
+							<-sem
+							samples[i].status = -3
+							continue
+						}
+					}
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer func() { <-sem }()
+						var stages stageTimes
+						late := time.Since(due)
+						reqCtx, cancel := context.WithDeadline(ctx, due.Add(client.Timeout))
+						defer cancel()
+						status, data, platform := call(reqCtx, i, "/v1/call/desk/list", "{}", &stages)
+						stages[launchStage] = late
+						elapsed := time.Since(due)
+						if status == 200 {
+							var out Result
+							if stages[backendStage] <= 0 || platform <= 0 || platform > elapsed || json.Unmarshal(data, &out) != nil || out.Status != "SUCCESS" || len(out.Items) != 10 {
+								status = -1
+							}
+						}
+						samples[i] = sample{stages, elapsed, platform, status}
+					}()
+				}
+			})
 			wg.Wait()
-			t.Logf("phase=%d active_limit_hits=%d", phase, blocked)
+			t.Logf("phase=%d active_limit_hits=%d", phase, blocked.Load())
 			latencies := make([]time.Duration, 0, count)
 			platforms := make([]time.Duration, 0, count)
 			fail := map[int]int{}
@@ -375,4 +381,41 @@ func mockHandler(writes *atomic.Int32) http.Handler {
 		time.Sleep(20 * time.Millisecond)
 		write(w, 200, items)
 	})
+}
+
+// produce keeps each replica's original planned times independent. Join
+// producers before waiting for workers so no Add races the final Wait.
+func produce(lanes int, send func(int, int)) {
+	var producers sync.WaitGroup
+	for first := range lanes {
+		producers.Go(func() { send(first, lanes) })
+	}
+	producers.Wait()
+}
+
+func TestIndependentProducers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	released := make(chan struct{})
+	seen := make([]int, 101)
+	produce(3, func(first, stride int) {
+		if first == 0 {
+			select {
+			case <-released:
+			case <-ctx.Done():
+				t.Error("slow replica blocked other replicas")
+			}
+		}
+		for i := first; i < len(seen); i += stride {
+			seen[i]++
+		}
+		if first == 2 {
+			close(released)
+		}
+	})
+	for i, v := range seen {
+		if v != 1 {
+			t.Fatalf("request %d scheduled %d times", i, v)
+		}
+	}
 }
