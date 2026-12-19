@@ -1,6 +1,13 @@
 import { ref } from "vue";
 export const english = ref(localStorage.getItem("locale") === "en");
 const labels: Record<string, string> = {
+  白名单来源: "Approved source",
+  本地上传: "Local upload",
+  无法读取白名单来源: "Cannot load approved operations",
+  凭据版本: "Credential version",
+  "填写文件摘要、bao:版本号或 lease:角色名，请勿输入密钥。":
+    "Enter a file digest, bao:version or lease:role. Never enter a secret.",
+  探测通过后自动切换新版本: "Automatically switch after a successful probe",
   认证方式: "Authentication method",
   审核截止: "Review by",
   在线登记与轮换: "Register or rotate an account",

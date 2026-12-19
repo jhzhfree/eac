@@ -6,6 +6,7 @@ const read = (path) => readFileSync(new URL("../../" + path, import.meta.url));
 const rest = JSON.parse(read("examples/assets/connectors.json"));
 const doc = read("examples/assets/openapi.json");
 const state = {
+    documents: { registry: "assets" },
     rest,
     actor: { ID: "author", Role: "author" },
     connector: { Zone: "local" },
@@ -42,7 +43,7 @@ try {
                     json: {
                         operations: req
                             .postDataJSON()
-                            .Document.includes("maintain")
+                            .Document?.includes("maintain")
                             ? ["maintain"]
                             : ["lookup", "enable"],
                     },
@@ -137,6 +138,19 @@ try {
     ]);
     assert.equal(commands.at(-1).OperationID, "maintain");
     assert.match(commands.at(-1).References["models.yaml"], /allOf/);
+    await page.locator('input[placeholder="operationId"]').waitFor();
+    await page.getByLabel("Approved source").selectOption("registry");
+    await page
+        .locator("select")
+        .filter({ hasText: "lookup" })
+        .selectOption("lookup");
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/state*"),
+        click("Stage import"),
+    ]);
+    assert.equal(commands.at(-1).Remote, "registry");
+    assert.equal(commands.at(-1).System, "assets");
+    assert.equal(commands.at(-1).Document, undefined);
     state.rest = JSON.parse(read("examples/assets/branch.json"));
     state.accounts = {
         east: {
@@ -178,6 +192,16 @@ try {
     ]);
     assert.equal(commands.at(-1).Action, "accountStage");
     assert.equal(commands.at(-1).Binding.name, "east");
+    await click("Rotate");
+    await page.locator("#account-version").fill("bao:2");
+    await page
+        .getByLabel("Automatically switch after a successful probe")
+        .check();
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Submit account for review"),
+    ]);
+    assert.equal(commands.at(-1).Binding.autoRotate, true);
     state.actor = { ID: "reviewer", Role: "reviewer" };
     state.state.pendingAccounts = {
         "account/assets/east": {

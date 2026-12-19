@@ -40,6 +40,7 @@ interface Contract {
   outputs: Index<unknown>;
 }
 interface Release {
+  remote?: string;
   contract?: Contract;
   Tag?: string;
   source?: string;
@@ -65,6 +66,7 @@ interface Grant {
   Expires: number;
 }
 interface AccountBinding {
+  autoRotate?: boolean;
   system: string;
   name: string;
   auth: string;
@@ -89,6 +91,9 @@ function rotateAccount(name: string) {
     auth: m.auth,
     project: m.project,
     write: m.write,
+    autoRotate:
+      data.value?.state.online?.["account/" + m.system + "/" + name]
+        ?.autoRotate ?? false,
     version: "",
   };
   document.getElementById("account-version")?.focus();
@@ -96,10 +101,14 @@ function rotateAccount(name: string) {
 function stageAccount() {
   const b = accountDraft.value;
   command("accountStage", "account/" + b.system + "/" + b.name, {
-    Binding: { ...b },
+    Binding: {
+      ...b,
+      autoRotate: b.version.startsWith("bao:") && !!b.autoRotate,
+    },
   });
 }
 interface Snapshot {
+  documents?: Index<string>;
   reviews: Index<unknown>;
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
   actor: { Role: string; ID: string };
@@ -693,12 +702,19 @@ onMounted(() => {
               required
               id="account-version"
               v-model.trim="accountDraft.version"
-              pattern="[a-f0-9]{64}"
-              maxlength="64"
+              pattern="[a-f0-9]{64}|bao:[1-9][0-9]{0,8}|lease:[a-zA-Z0-9_\-]{1,64}"
+              maxlength="70"
               autocomplete="off"
-              :placeholder="t('凭据文件 SHA-256')"
+              :placeholder="t('凭据版本')"
             />
-            <small>{{ t("仅提交凭据文件摘要，请勿输入密钥。") }}</small>
+            <small>{{
+              t("填写文件摘要、bao:版本号或 lease:角色名，请勿输入密钥。")
+            }}</small>
+            <label v-if="accountDraft.version.startsWith('bao:')"
+              ><input type="checkbox" v-model="accountDraft.autoRotate" />{{
+                t("探测通过后自动切换新版本")
+              }}</label
+            >
             <input
               required
               v-model="reason"
@@ -983,7 +999,9 @@ onMounted(() => {
         <article v-for="r in s.Releases">
           <b
             >{{ r.Service }} / {{ r.Tool }} ·
-            {{ r.contract?.method ?? r.Operation }} {{ r.contract?.path }}</b
+            <span v-if="r.remote"
+              >{{ t("白名单来源") }} · {{ r.remote }} · </span
+            >{{ r.contract?.method ?? r.Operation }} {{ r.contract?.path }}</b
           >
           <em>{{
             active(r) ? t("已激活") : t(labels[r.Status] ?? r.Status)
@@ -1002,7 +1020,10 @@ onMounted(() => {
           <details>
             <summary>{{ t("审核契约、目标和版本差异") }}</summary>
             <pre>{{ JSON.stringify(data.reviews[r.ID], null, 2) }}</pre>
-            <button v-if="r.contract && role === 'author'" @click="revise(r)">
+            <button
+              v-if="r.contract && !r.remote && role === 'author'"
+              @click="revise(r)"
+            >
               {{ t("复制为新修订") }}
             </button>
             <textarea
@@ -1132,6 +1153,7 @@ onMounted(() => {
         </article>
       </template>
       <Standard
+        :documents="data.documents ?? {}"
         :policies="s.Policies ?? {}"
         v-if="['审批与任务', '审计记录', '工作台', '标准工具'].includes(page)"
         :key="page + data.actor.ID + generation"

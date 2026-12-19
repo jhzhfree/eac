@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, computed } from "vue";
 import { t } from "./i18n";
 const props = defineProps<{
+  documents: Record<string, string>;
   policies: Record<string, unknown>;
   actor: { Role: string; ID: string };
   page: string;
@@ -65,6 +66,30 @@ let selection = 0;
 const references = ref<File[]>([]);
 function selectReferences(event: Event) {
   references.value = Array.from((event.target as HTMLInputElement).files ?? []);
+}
+const remote = ref("");
+async function selectRemote() {
+  const seq = ++selection;
+  file.value = undefined;
+  references.value = [];
+  operationIds.value = [];
+  target.value.OperationID = "";
+  message.value = "";
+  target.value.System = props.documents[remote.value] ?? "";
+  if (!remote.value) return;
+  try {
+    const res = (await props.api("/admin/v1/imports/operations", {
+      Remote: remote.value,
+      System: target.value.System,
+    })) as { operations: string[] };
+    if (seq !== selection) return;
+    if (!res.operations.length) throw Error();
+    operationIds.value = res.operations;
+    if (res.operations.length === 1)
+      target.value.OperationID = res.operations[0] ?? "";
+  } catch {
+    if (seq === selection) message.value = t("无法读取白名单来源");
+  }
 }
 async function selectFile(event: Event) {
   const seq = ++selection;
@@ -205,6 +230,19 @@ function tools(mode: string) {
   perform(async () => {
     const x = target.value;
     if (mode === "import") {
+      if (remote.value) {
+        if (!operationIds.value.includes(x.OperationID))
+          throw Error(t("输入无效"));
+        output.value = await props.api("/admin/v1/imports", {
+          System: x.System,
+          Service: x.Service,
+          OperationID: x.OperationID,
+          Version: props.version,
+          Remote: remote.value,
+        });
+        emit("refresh");
+        return;
+      }
       if (!file.value || file.value.size > 30000) throw Error(t("输入无效"));
       const docs = references.value;
       if (
@@ -416,10 +454,24 @@ function tools(mode: string) {
     <article>
       <h2>OpenAPI 3 · JSON / YAML</h2>
       <form @submit.prevent>
-        <input v-model="target.System" :placeholder="t('系统编号')" /><input
-          v-model="target.Service"
-          :placeholder="t('服务')"
-        />
+        <label v-if="actor.Role === 'author' && Object.keys(documents).length"
+          >{{ t("白名单来源")
+          }}<select v-model="remote" @change="selectRemote">
+            <option value="">{{ t("本地上传") }}</option>
+            <option
+              v-for="(system, alias) in documents"
+              :key="alias"
+              :value="alias"
+            >
+              {{ alias }} · {{ system }}
+            </option>
+          </select></label
+        >
+        <input
+          :readonly="!!remote"
+          v-model="target.System"
+          :placeholder="t('系统编号')"
+        /><input v-model="target.Service" :placeholder="t('服务')" />
         <select v-if="operationIds.length" v-model="target.OperationID">
           <option value="">{{ t("选择操作") }}</option>
           <option v-for="op in operationIds">{{ op }}</option>
@@ -430,11 +482,11 @@ function tools(mode: string) {
           placeholder="operationId"
         /><input v-model="target.Instance" :placeholder="t('实例 ID')" />
         <template v-if="actor.Role === 'author'"
-          ><label
+          ><label v-if="!remote"
             >{{ t("接口文档")
             }}<input type="file" accept=".json,.yaml,.yml" @change="selectFile"
           /></label>
-          <label
+          <label v-if="!remote"
             >{{ t("引用模型文件")
             }}<input
               type="file"
@@ -442,7 +494,9 @@ function tools(mode: string) {
               accept=".json,.yaml,.yml"
               @change="selectReferences" /></label
           ><button
-            :disabled="!file || !target.OperationID"
+            :disabled="
+              (!file && !remote) || !operationIds.includes(target.OperationID)
+            "
             @click="tools('import')"
           >
             {{ t("生成导入候选") }}
