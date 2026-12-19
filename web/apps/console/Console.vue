@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { t, toggleLanguage, english } from "./i18n";
-import ContractImpact from "./ContractImpact.vue";
+import ContractImpact, { type Analysis } from "./ContractImpact.vue";
 import Notices from "./Notices.vue";
 import Standard from "./Standard.vue";
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, onMounted, watch } from "vue";
 type Index<T> = Record<string, T>;
 interface Shape {
   oneOf?: Shape[];
@@ -177,6 +177,48 @@ const reviewTargets = computed(() =>
 const revisions = computed(() => [
   ...new Set(Object.values(reviewTargets.value)),
 ]);
+interface ReviewImpact {
+  version: number;
+  selected: number;
+  instances: number;
+  accounts: number;
+  localApprovalAllowed: boolean;
+  pairs: {
+    system: string;
+    tool: string;
+    target: string;
+    selected: number;
+    canary: number;
+    writes: number;
+    remote: boolean;
+    diff: Analysis;
+  }[];
+}
+const preview = ref<ReviewImpact>();
+const selection = computed(() =>
+  JSON.stringify({
+    Version: s.value?.Version,
+    ids: selectedReviews.value,
+    ...(revisions.value.length === 1
+      ? { ID: revisions.value[0] }
+      : { targets: reviewTargets.value }),
+  }),
+);
+watch(selection, () => {
+  preview.value = undefined;
+});
+function previewReviews() {
+  const snapshot = selection.value;
+  preview.value = undefined;
+  run(async () => {
+    const report = (await request(
+      "/admin/v1/review-impact",
+      JSON.parse(snapshot),
+    )) as ReviewImpact;
+    if (snapshot === selection.value && report.version === s.value?.Version)
+      preview.value = report;
+  });
+}
 function reviewBatch(action: string) {
   const ids = [...selectedReviews.value];
   const targets = reviewTargets.value;
@@ -1195,8 +1237,43 @@ onMounted(() => {
               }}</span
             >
           </p>
+          <button :disabled="busy" @click="previewReviews">
+            {{ t("复审影响分析") }}
+          </button>
+          <section v-if="preview" aria-live="polite">
+            <b
+              >{{ t("关联实例数") }} {{ preview.instances }} ·
+              {{ t("关联账号数") }} {{ preview.accounts }}</b
+            >
+            <p>
+              {{
+                t(
+                  preview.localApprovalAllowed
+                    ? "本地校验通过，提交时重新校验"
+                    : "当前选择未通过批准校验",
+                )
+              }}
+            </p>
+            <details
+              v-for="pair in preview.pairs"
+              :key="pair.diff.base + pair.target"
+            >
+              <summary>
+                {{ pair.system }} / {{ pair.tool }} · {{ t("已选复审申请") }}
+                {{ pair.selected }} · {{ t("灰度实例数") }} {{ pair.canary }} ·
+                {{ t("写入授权数") }} {{ pair.writes }}
+              </summary>
+              <p>
+                {{ t("目标修订") }} <code>{{ pair.target }}</code>
+              </p>
+              <p v-if="pair.remote">{{ t("批准时核对远程契约") }}</p>
+              <ContractImpact :report="pair.diff" />
+            </details>
+          </section>
           <button
-            :disabled="busy || !reason.trim()"
+            :disabled="
+              busy || !reason.trim() || preview?.localApprovalAllowed === false
+            "
             @click="reviewBatch('batchReapprove')"
           >
             {{ t("批量批准") }}

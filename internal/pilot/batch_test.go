@@ -95,7 +95,22 @@ func TestBatchReview(t *testing.T) {
 	c.Targets["f"] = next.ID
 	run("local", denied, "e", "f")
 	c.Targets["f"] = canary.ID
+	c.IDs = []string{"e", "f"}
+	if _, err := a.reviewImpact(ctx, Actor{"outside", "reviewer"}, c); err != denied {
+		t.Fatal("preview scope", err)
+	}
+	report, err := a.reviewImpact(ctx, Actor{"local", "reviewer"}, c)
+	if err != nil || report["instances"] != 2 || report["accounts"] != 1 || report["localApprovalAllowed"] != true {
+		t.Fatal("preview", err)
+	}
+	pairs := report["pairs"].([]*reviewPair)
+	if len(pairs) != 2 || pairs[1].Canary != 1 || pairs[0].Diff.Total == 0 || pairs[1].Target != canary.ID {
+		t.Fatal("pair impact")
+	}
 	run("local", nil, "e", "f")
+	if _, err = a.reviewImpact(ctx, Actor{"local", "reviewer"}, c); err != conflict {
+		t.Fatal("stale preview", err)
+	}
 	c.Action = "batchRefuse"
 	c.Targets = map[string]string{"g": next.ID, "h": canary.ID}
 	run("local", conflict, "g", "h")

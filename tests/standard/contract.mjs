@@ -40,6 +40,37 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/review-impact")) {
+                const q = req.postDataJSON();
+                assert.deepEqual(q.targets, {
+                    followup: "new",
+                    second: "gray",
+                });
+                return route.fulfill({
+                    json: {
+                        version: q.Version,
+                        instances: 2,
+                        accounts: 1,
+                        localApprovalAllowed: true,
+                        pairs: ["new", "gray"].map((target) => ({
+                            target,
+                            system: "assets",
+                            tool: "inventory/lookup",
+                            selected: 1,
+                            writes: 0,
+                            canary: target === "gray" ? 1 : 0,
+                            diff: {
+                                base: "old",
+                                reason: "candidate",
+                                risk: "breaking",
+                                impact: {},
+                                changes: [],
+                                total: 0,
+                            },
+                        })),
+                    },
+                });
+            }
             if (path.endsWith("/lease-health"))
                 return route.fulfill({
                     json: [
@@ -414,6 +445,20 @@ try {
     await click("Subscriptions");
     await page.getByLabel("Select reapproval · agent").check();
     await page.getByLabel("Select reapproval · branch").check();
+    await click("Preview review impact");
+    await page.getByText("Linked instances 2 · Linked accounts 1").waitFor();
+    await page.getByText(/Canary instances 1 · Write permissions 0/).click();
+    await page
+        .getByText("Contract impact · Potentially breaking")
+        .last()
+        .waitFor();
+    await page.getByLabel("Select reapproval · branch").uncheck();
+    assert.equal(
+        await page.getByText("Linked instances 2 · Linked accounts 1").count(),
+        0,
+    );
+    await page.getByLabel("Select reapproval · branch").check();
+
     await Promise.all([
         page.waitForResponse("**/admin/v1/commands"),
         click("Approve selection"),

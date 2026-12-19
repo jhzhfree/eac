@@ -67,6 +67,12 @@ const labels: Record<string, string> = {
   租约重复失败: "Repeated revocation failures",
   通知投递失败: "Failed deliveries",
   通知投递积压: "Delayed deliveries",
+  复审影响分析: "Preview review impact",
+  写入授权数: "Write permissions",
+  "本地校验通过，提交时重新校验":
+    "Local checks passed. Submission rechecks eligibility.",
+  当前选择未通过批准校验: "Selection is ineligible for approval",
+  批准时核对远程契约: "Remote contract checked on approval",
   批量批准: "Approve selection",
   批量拒绝: "Refuse selection",
   已选复审申请: "Selected reapprovals",
