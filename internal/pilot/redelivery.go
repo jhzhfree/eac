@@ -1,11 +1,15 @@
 package pilot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jhzhfree/eac/internal/contract"
 )
 
 // Only the original generation receives one automatic second round. Bind
@@ -17,7 +21,7 @@ func (a *App) compensateDelivery(ctx context.Context) error {
 	}
 	_, e := a.DB.Exec(ctx, `WITH candidate AS (
  SELECT notice,channel FROM eac_delivery WHERE sent IS NULL AND attempts>=6
- AND generation=0 AND due<=clock_timestamp()-interval '10 minutes'
+ AND generation=0 AND due<=now()-interval '10 minutes'
  AND pin=($1::jsonb ->> channel)
  ORDER BY due,notice,channel LIMIT 1 FOR UPDATE SKIP LOCKED),
  reset AS (UPDATE eac_delivery d SET generation=1,owner='',attempts=0,due=clock_timestamp()
@@ -60,7 +64,8 @@ func (a *App) deliveries(r *http.Request, u Actor) (M, error) {
 		Notice, Channel, Reason string
 		Generation              *int64
 	}
-	if decode(r.Body, &b) != nil || len(b.Notice) != 36 || !valid(b.Channel) || b.Generation == nil || *b.Generation < 0 || len(b.Reason) > 160 || strings.TrimSpace(b.Reason) == "" {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &b) != nil || len(b.Notice) != 36 || !valid(b.Channel) || b.Generation == nil || *b.Generation < 0 || len(b.Reason) > 160 || strings.TrimSpace(b.Reason) == "" {
 		return nil, invalid
 	}
 	ch := a.channels[b.Channel]

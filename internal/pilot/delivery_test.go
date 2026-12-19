@@ -146,6 +146,15 @@ func TestChannelOutbox(t *testing.T) {
 		return e
 	}
 	ops := Actor{"ops", "operator"}
+	bad := httptest.NewRequest("POST", "/", strings.NewReader(`{"notice":"`+id+`","channel":"hook","generation":0,"Generation":1,"reason":"fixed"}`))
+	if _, e = a.deliveries(bad, ops); e != invalid {
+		t.Fatal("duplicate generation", e)
+	}
+	hidden, e := a.deliveries(httptest.NewRequest("GET", "/", nil), Actor{"outside", "operator"})
+	masked, _ := json.Marshal(hidden)
+	if e != nil || strings.Contains(string(masked), id) {
+		t.Fatal("out-of-scope failure")
+	}
 	if replay(Actor{"outside", "operator"}) != denied || replay(Actor{"audit", "auditor"}) != denied {
 		t.Fatal("scope")
 	}
