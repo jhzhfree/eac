@@ -1,0 +1,137 @@
+package pilot
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jhzhfree/eac/internal/iam"
+)
+
+func TestReceiptReconcile(t *testing.T) {
+	ctx := t.Context()
+	a := App{DB: isolatedDB(t)}
+	token := iam.ID()
+	key := t.TempDir() + "/key"
+	if os.WriteFile(key, []byte(token), 0600) != nil {
+		t.Fatal("token")
+	}
+	c := deliveryChannel{Kind: "webhook", System: "assets", Endpoint: "https://hooks.example", Network: "10.0.0.0/8", Path: "/events", TokenFile: key, RequireReceipt: true, ReceiptPath: "/receipts"}
+	cfg, _ := json.Marshal(map[string]deliveryChannel{"events": c})
+	if a.RegisterChannels(string(cfg)) != nil {
+		t.Fatal("config")
+	}
+	var sends, checks, mode atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bearer(r) != token {
+			t.Error("auth")
+			return
+		}
+		if r.Method == "POST" {
+			sends.Add(1)
+			if mode.Load() == 4 {
+				write(w, 200, M{"id": r.Header.Get("Idempotency-Key"), "receipt": "original"})
+				return
+			}
+			w.WriteHeader(503)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/receipts/")
+		if len(id) != 36 {
+			t.Error("path")
+		}
+		checks.Add(1)
+		switch mode.Load() {
+		case 0:
+			w.WriteHeader(404)
+		case 1:
+			write(w, 200, M{"id": "wrong", "receipt": "secret"})
+		case 2:
+			write(w, 200, M{"id": id, "receipt": "confirmed"})
+		case 3:
+			write(w, 404, M{"id": id, "missing": true})
+		case 4:
+			write(w, 200, M{"id": id, "receipt": "other"})
+		case 5:
+			write(w, 200, M{"id": id, "receipt": "original"})
+		}
+	}))
+	defer server.Close()
+	ch := a.channels["events"]
+	ch.backend.Endpoint = server.URL
+	ch.backend.client.Transport = server.Client().Transport
+	enqueue := func() {
+		tx, e := a.DB.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback(ctx)
+		if a.notifyContract(ctx, tx, Release{ID: "old", Manifest: Manifest{System: "assets", Tool: "lookup"}}, "new", "activate", "review", audience{}) != nil || tx.Commit(ctx) != nil {
+			t.Fatal("enqueue")
+		}
+		if more, e := a.deliverOne(ctx); e != nil || !more {
+			t.Fatal("send", e)
+		}
+	}
+	run := func(m int32, want string) {
+		mode.Store(m)
+		if _, e := a.DB.Exec(ctx, "UPDATE eac_delivery SET due=now(),receipt_due=now() WHERE receipt_due IS NOT NULL"); e != nil {
+			t.Fatal(e)
+		}
+		before := checks.Load()
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if _, e := a.checkReceipt(ctx); e != nil {
+					t.Error(e)
+				}
+			})
+		}
+		wg.Wait()
+		var n int
+		if e := a.DB.QueryRow(ctx, "SELECT count(*) FROM eac_delivery WHERE receipt_state=$1", want).Scan(&n); e != nil || n != 1 || checks.Load() != before+1 {
+			t.Fatal("state", want, n, checks.Load(), e)
+		}
+		if want != "missing" {
+			if more, e := a.deliverOne(ctx); more || e != nil {
+				t.Fatal("unsafe replay", e)
+			}
+		}
+	}
+	enqueue()
+	run(0, "unavailable")
+	run(1, "mismatch")
+	list, e := a.deliveries(httptest.NewRequest("GET", "/?status=anomalies", nil), Actor{"ops", "operator"})
+	raw, _ := json.Marshal(list)
+	if e != nil || !strings.Contains(string(raw), "mismatch") || strings.Contains(string(raw), "secret") {
+		t.Fatal("anomaly list")
+	}
+	run(2, "recovered")
+	if sends.Load() != 1 {
+		t.Fatal("duplicate effect")
+	}
+	enqueue()
+	run(3, "missing")
+	mode.Store(4)
+	if more, e := a.deliverOne(ctx); !more || e != nil {
+		t.Fatal("missing compensation", e)
+	}
+	run(4, "mismatch")
+	run(5, "matched")
+	var n int
+	if a.DB.QueryRow(ctx, "SELECT count(*) FROM eac_delivery WHERE sent IS NOT NULL AND receipt_hash IS NOT NULL").Scan(&n) != nil || n != 2 || sends.Load() != 3 {
+		t.Fatal("receipts", n)
+	}
+	mode.Store(0)
+	enqueue()
+	run(2, "mismatch")
+	if sends.Load() != 4 {
+		t.Fatal("receipt reuse replayed")
+	}
+
+}

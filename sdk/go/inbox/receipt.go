@@ -56,3 +56,20 @@ func Accept(ctx context.Context, db *pgxpool.Pool, source, key string, body []by
 	}
 	return ack, nil
 }
+
+// Lookup reads the original receipt for a previously authenticated sender.
+// Only found=false with a nil error permits returning a notice-bound 404.
+func Lookup(ctx context.Context, db *pgxpool.Pool, source, id string) (Ack, bool, error) {
+	if source == "" || len(id) != 36 {
+		return Ack{}, false, errors.New("invalid notification")
+	}
+	ack := Ack{ID: id}
+	e := db.QueryRow(ctx, "SELECT receipt::text FROM eac_inbox WHERE source=$1 AND notice=$2", source, id).Scan(&ack.Receipt)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return Ack{}, false, nil
+	}
+	if e != nil {
+		return Ack{}, false, e
+	}
+	return ack, true, nil
+}

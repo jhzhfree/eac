@@ -26,13 +26,19 @@ const deliverySchema = `CREATE TABLE IF NOT EXISTS eac_delivery(
  ALTER TABLE eac_delivery ALTER COLUMN generation SET DEFAULT 0;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS confirmation text;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_hash text;
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_state text NOT NULL DEFAULT '';
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_due timestamptz;
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_checked timestamptz;
+ CREATE INDEX IF NOT EXISTS eac_receipt_errors ON eac_delivery(receipt_state) WHERE receipt_state IN ('mismatch','unavailable');
+ CREATE INDEX IF NOT EXISTS eac_receipt_due ON eac_delivery(receipt_due) WHERE receipt_due IS NOT NULL;
  CREATE UNIQUE INDEX IF NOT EXISTS eac_delivery_receipt ON eac_delivery(channel,receipt_hash) WHERE receipt_hash IS NOT NULL;
  CREATE INDEX IF NOT EXISTS eac_delivery_sent ON eac_delivery(sent DESC) WHERE sent IS NOT NULL;
  CREATE INDEX IF NOT EXISTS eac_delivery_due ON eac_delivery(due) WHERE sent IS NULL;`
 
 type deliveryChannel struct {
 	Kind, System, Endpoint, Network, Path, TokenFile string
-	RequireReceipt                                   bool `json:"requireReceipt,omitempty"`
+	ReceiptPath                                      string `json:"receiptPath,omitempty"`
+	RequireReceipt                                   bool   `json:"requireReceipt,omitempty"`
 	backend                                          *Backend
 }
 
@@ -49,11 +55,11 @@ func (a *App) RegisterChannels(raw string) error {
 		}
 		switch c.Kind {
 		case "webhook":
-			if !safeDocumentPath(c.Path) {
+			if !safeDocumentPath(c.Path) || c.ReceiptPath != "" && (!c.RequireReceipt || !safeDocumentPath(c.ReceiptPath) || c.ReceiptPath == c.Path) {
 				return invalid
 			}
 		case "feishu":
-			if c.RequireReceipt || c.Endpoint != "https://open.feishu.cn" || c.Path != "" {
+			if c.ReceiptPath != "" || c.RequireReceipt || c.Endpoint != "https://open.feishu.cn" || c.Path != "" {
 				return invalid
 			}
 		default:
@@ -134,9 +140,12 @@ func (a *App) deliverOne(ctx context.Context) (bool, error) {
 	var name, pin string
 	owner := iam.ID()
 	e := a.DB.QueryRow(ctx, `WITH claim AS (
- SELECT notice,channel FROM eac_delivery WHERE sent IS NULL AND attempts<6 AND due<=clock_timestamp()
+ SELECT notice,channel FROM eac_delivery WHERE sent IS NULL AND receipt_state IN ('','ready','missing') AND attempts<6 AND due<=clock_timestamp()
  ORDER BY due,notice,channel LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE eac_delivery d SET owner=$1,due=clock_timestamp()+interval '30 seconds',attempts=d.attempts+1
+ UPDATE eac_delivery d SET owner=$1,
+ receipt_state=CASE WHEN d.receipt_state IN ('missing','ready') THEN 'checking' ELSE d.receipt_state END,
+ receipt_due=CASE WHEN d.receipt_state IN ('missing','ready') THEN clock_timestamp()+interval '30 seconds' ELSE NULL END,
+ due=clock_timestamp()+interval '30 seconds',attempts=d.attempts+1
  FROM claim c,eac_notice n WHERE d.notice=c.notice AND d.channel=c.channel AND n.id=d.notice
  RETURNING n.id::text,n.system,n.tool,n.kind,n.previous,n.revision,n.risk,d.channel,d.pin`, owner).Scan(&msg.ID, &msg.System, &msg.Tool, &msg.Kind, &msg.Previous, &msg.Revision, &msg.Risk, &name, &pin)
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -152,6 +161,7 @@ func (a *App) deliverOne(ctx context.Context) (bool, error) {
 	}
 	ok := confirmation != ""
 	tag, e := a.DB.Exec(ctx, `UPDATE eac_delivery SET sent=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END,
+ receipt_due=CASE WHEN receipt_state='checking' THEN clock_timestamp()+CASE WHEN $4 THEN interval '5 minutes' ELSE interval '0' END END,
  confirmation=nullif($5::text,''),receipt_hash=nullif($6::text,''),
  due=clock_timestamp()+CASE WHEN attempts>=6 THEN interval '0' ELSE interval '5 seconds'*(1 << attempts) END,owner=''
  WHERE notice=$1 AND channel=$2 AND owner=$3 AND sent IS NULL`, msg.ID, name, owner, ok, confirmation, receipt)
@@ -168,6 +178,14 @@ func (a *App) deliverOne(ctx context.Context) (bool, error) {
 func (a *App) RunDeliveries(ctx context.Context) {
 	if len(a.channels) == 0 {
 		return
+	}
+	for _, ch := range a.channels {
+		if ch.ReceiptPath != "" {
+			done := make(chan struct{})
+			go func() { defer close(done); a.runReceiptChecks(ctx) }()
+			defer func() { <-done }()
+			break
+		}
 	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()

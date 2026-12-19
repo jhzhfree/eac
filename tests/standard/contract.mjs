@@ -129,6 +129,20 @@ try {
                         ],
                     },
                 });
+            if (req.url().includes("status=anomalies"))
+                return route.fulfill({
+                    json: {
+                        items: [
+                            {
+                                notice: "issue",
+                                system: "assets",
+                                channel: "hook",
+                                tool: "lookup",
+                                receiptState: "mismatch",
+                            },
+                        ],
+                    },
+                });
             if (path.includes("/deliveries")) {
                 if (req.method() === "POST") {
                     assert.deepEqual(req.postDataJSON(), {
@@ -385,6 +399,8 @@ try {
     assert.ok(retried);
     await click("Delivery receipts");
     await page.getByText("test-digest").waitFor();
+    await click("Receipt anomalies");
+    await page.getByText("Receipt mismatch").waitFor();
     await click("Hide receipts");
     await Promise.all([
         page.waitForResponse("**/admin/v1/commands"),

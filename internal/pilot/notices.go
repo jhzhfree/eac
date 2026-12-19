@@ -33,7 +33,11 @@ func (a *App) notifyContract(ctx context.Context, tx pgx.Tx, old Release, next, 
 	}
 	for name, c := range a.channels {
 		if c.System == old.System {
-			if _, e = tx.Exec(ctx, "INSERT INTO eac_delivery(notice,channel,pin) VALUES($1,$2,$3)", id, name, digest(c)); e != nil {
+			mode := ""
+			if c.ReceiptPath != "" {
+				mode = "ready"
+			}
+			if _, e = tx.Exec(ctx, "INSERT INTO eac_delivery(notice,channel,pin,receipt_state) VALUES($1,$2,$3,$4)", id, name, digest(c), mode); e != nil {
 				return e
 			}
 		}

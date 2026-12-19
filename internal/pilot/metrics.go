@@ -31,11 +31,12 @@ func (a *App) metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	var queue, overdue, retries, stale, failed, compensated, dead, delayed int64
+	var queue, overdue, retries, stale, failed, compensated, dead, delayed, anomalies int64
 	e = a.DB.QueryRow(ctx, `SELECT * FROM
  (SELECT count(*),count(*) FILTER(WHERE due<now()-interval '30 seconds'),count(*) FILTER(WHERE attempts>=3) FROM eac_lease) q,
  (SELECT count(*) FILTER(WHERE checked<now()-interval '60 seconds'),count(*) FILTER(WHERE failures>=3),coalesce(sum(compensated),0)::bigint FROM eac_lease_health) h,
- (SELECT count(*) FILTER(WHERE attempts>=6 AND due<now()),count(*) FILTER(WHERE due<now()-interval '1 minute') FROM eac_delivery WHERE sent IS NULL) d`).Scan(&queue, &overdue, &retries, &stale, &failed, &compensated, &dead, &delayed)
+ (SELECT count(*) FILTER(WHERE attempts>=6 AND due<now()),count(*) FILTER(WHERE due<now()-interval '1 minute') FROM eac_delivery WHERE sent IS NULL) d,
+ (SELECT count(*) FROM eac_delivery WHERE receipt_state IN ('mismatch','unavailable') OR receipt_due<now()-interval '1 minute') r`).Scan(&queue, &overdue, &retries, &stale, &failed, &compensated, &dead, &delayed, &anomalies)
 	if e != nil {
 		w.WriteHeader(503)
 		return
@@ -51,6 +52,7 @@ func (a *App) metrics(w http.ResponseWriter, r *http.Request) {
 		{"lease_stale", "Scopes without a check for over 60 seconds", stale},
 		{"lease_failures", "Scopes with three consecutive failures or more", failed},
 		{"lease_compensated", "Reconciled leases across current scope records", compensated},
+		{"receipt_anomalies", "Mismatched, unavailable or overdue receipt checks", anomalies},
 		{"delivery_failed", "Exhausted notification deliveries due for review", dead},
 		{"delivery_delayed", "Deliveries overdue by over one minute", delayed},
 	} {

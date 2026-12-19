@@ -13,3 +13,7 @@ groups:
         expr: eac_delivery_failed > 0 or eac_delivery_delayed > 0
         for: 1m
         labels: {severity: warning}
+      - alert: EACReceiptMismatch
+        expr: eac_receipt_anomalies > 0
+        for: 1m
+        labels: {severity: critical}

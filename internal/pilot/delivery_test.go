@@ -245,6 +245,12 @@ func TestDeliveryReceipt(t *testing.T) {
 	if e = a.DB.QueryRow(ctx, `SELECT notice::text,receipt::text,receipt_hash,(SELECT count(*) FROM effects) FROM eac_inbox JOIN eac_delivery USING(notice) WHERE confirmation='duplicate' AND sent IS NOT NULL`).Scan(&id, &receipt, &hash, &n); e != nil || n != 1 || iam.Hash(receipt) != hash {
 		t.Fatal("dedup", e, n)
 	}
+	if ack, found, err := inbox.Lookup(ctx, a.DB, "assets", id); err != nil || !found || ack.Receipt != receipt {
+		t.Fatal("lookup", err)
+	}
+	if _, found, err := inbox.Lookup(ctx, a.DB, "other", id); err != nil || found {
+		t.Fatal("source isolation")
+	}
 	if _, e = inbox.Accept(ctx, a.DB, "assets", id, []byte(`{"id":"`+id+`"}`), func(pgx.Tx) error { t.Fatal("collision"); return nil }); e == nil {
 		t.Fatal("payload conflict")
 	}

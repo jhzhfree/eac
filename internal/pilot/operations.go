@@ -47,6 +47,7 @@ func (a *App) auditPage(r *http.Request, u Actor) (json.RawMessage, error) {
 func (a *App) alerts(ctx context.Context) (json.RawMessage, error) {
 	var raw json.RawMessage
 	e := a.DB.QueryRow(ctx, `SELECT jsonb_build_object(
+  'receiptAnomalies',(SELECT count(*) FROM eac_delivery WHERE receipt_state IN ('mismatch','unavailable') OR receipt_due<now()-interval '1 minute'),
  'deliveryFailed',(SELECT count(*) FROM eac_delivery WHERE sent IS NULL AND attempts>=6 AND due<now()),
  'deliveryDelayed',(SELECT count(*) FROM eac_delivery WHERE sent IS NULL AND due<now()-interval '1 minute'),
  'leaseStale',(SELECT count(*) FROM eac_lease_health WHERE checked<now()-interval '60 seconds'),

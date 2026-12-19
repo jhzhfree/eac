@@ -29,6 +29,8 @@ interface Failure {
   tool: string;
   revision: string;
   due: string;
+  receiptState?: string;
+  checkedAt?: string;
 }
 const failures = ref<Failure[]>([]),
   offset = ref(0),
@@ -42,20 +44,33 @@ const receipts = ref<Receipt[]>([]),
   receiptPage = ref(0),
   showReceipts = ref(false);
 const labels: Record<string, string> = {
+  checking: "等待对账",
+  matched: "对账一致",
+  recovered: "已补录回执",
+  unavailable: "回执查询不可用",
+  mismatch: "回执不一致",
+  missing: "接收方确认缺失",
+  ready: "等待投递",
   confirmed: "业务回执",
   duplicate: "重复已确认",
   http: "HTTP 已接收",
   feishu: "飞书已接收",
   legacy: "历史投递",
 };
-async function loadReceipts(page: number) {
+const onlyAnomalies = ref(false);
+async function loadReceipts(page: number, anomalies = onlyAnomalies.value) {
   if (busy.value) return;
   busy.value = true;
   try {
     const data = (await props.api(
-      delivery + "?status=sent&offset=" + page * 50,
+      delivery +
+        "?status=" +
+        (anomalies ? "anomalies" : "sent") +
+        "&offset=" +
+        page * 50,
     )) as { items: Receipt[] };
     if (!Array.isArray(data.items)) throw Error();
+    onlyAnomalies.value = anomalies;
     receipts.value = data.items;
     receiptPage.value = page;
     showReceipts.value = true;
@@ -136,18 +151,34 @@ onUnmounted(() => window.clearInterval(timer));
     <button
       v-if="role === 'operator' || role === 'auditor'"
       :disabled="busy"
-      @click="loadReceipts(0)"
+      @click="loadReceipts(0, false)"
     >
       {{ t("投递回执") }}
     </button>
+    <button
+      v-if="role === 'operator' || role === 'auditor'"
+      :disabled="busy"
+      @click="loadReceipts(0, true)"
+    >
+      {{ t("对账异常") }}
+    </button>
     <section v-if="showReceipts">
+      <h3>{{ t(onlyAnomalies ? "对账异常" : "投递回执") }}</h3>
       <p v-if="!receipts.length">{{ t("暂无回执") }}</p>
       <article v-for="row in receipts" :key="row.notice + row.channel">
         <b
           >{{ row.system }} / {{ row.tool }} · {{ row.channel }} ·
-          {{ t(labels[row.confirmation] ?? row.confirmation) }}</b
+          <span v-if="row.confirmation">{{
+            t(labels[row.confirmation] ?? row.confirmation)
+          }}</span></b
         >
-        <p>{{ new Date(row.sent).toLocaleString() }}</p>
+        <p v-if="row.sent">{{ new Date(row.sent).toLocaleString() }}</p>
+        <p v-if="row.receiptState">
+          {{ t(labels[row.receiptState] ?? row.receiptState) }}
+          <span v-if="row.checkedAt">{{
+            new Date(row.checkedAt).toLocaleString()
+          }}</span>
+        </p>
         <code>{{ row.notice }}</code>
         <p v-if="row.receiptHash">
           {{ t("回执摘要") }} · <code>{{ row.receiptHash }}</code>
@@ -179,7 +210,16 @@ onUnmounted(() => window.clearInterval(timer));
           {{ row.generation }}
         </p>
         <code>{{ row.notice }}</code> → <code>{{ row.revision }}</code>
-        <button v-if="role === 'operator'" :disabled="busy" @click="retry(row)">
+        <p v-if="row.receiptState">
+          {{ t(labels[row.receiptState] ?? row.receiptState) }}
+        </p>
+        <button
+          v-if="role === 'operator'"
+          :disabled="
+            busy || (!!row.receiptState && row.receiptState !== 'missing')
+          "
+          @click="retry(row)"
+        >
           {{ t("人工重投") }}
         </button>
       </article>
