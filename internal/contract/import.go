@@ -1,0 +1,205 @@
+package contract
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"regexp"
+	"strings"
+)
+
+type shape struct {
+	Type        string
+	Description string
+	Properties  map[string]shape
+	Required    []string
+	Items       *shape
+}
+type content struct {
+	Description string
+	Required    bool
+	Content     map[string]struct{ Schema shape }
+}
+type operation struct {
+	OperationID, Description, Summary string
+	Tags                              []string
+	Deprecated                        bool
+	Parameters                        []struct {
+		Name, In, Description string
+		Required              bool
+		Schema                shape
+	}
+	RequestBody *content
+	Responses   map[string]content
+}
+
+var version = regexp.MustCompile("^3[.][01][.][0-9]+$")
+
+// Unique checks object keys before decoding into Go maps. Import mode also
+// rejects references, examples and authority-bearing metadata even in unused paths.
+func Unique(data []byte, importing bool) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	var walk func(int) bool
+	walk = func(depth int) bool {
+		if depth > 16 {
+			return false
+		}
+		t, e := d.Token()
+		if e != nil {
+			return false
+		}
+		if t == json.Delim('{') || t == json.Delim('[') {
+			keys := map[string]bool{}
+			for d.More() {
+				if t == json.Delim('{') {
+					key, e := d.Token()
+					k, ok := key.(string)
+					if !ok || e != nil {
+						return false
+					}
+					n := strings.ToLower(k)
+					if keys[n] {
+						return false
+					}
+					keys[n] = true
+					if importing {
+						if strings.HasPrefix(n, "$") || strings.HasPrefix(n, "x-") || private.MatchString(k) && n != "subject" && n != "project" && n != "requestid" && n != "receiptid" {
+							return false
+						}
+						switch n {
+						case "default", "example", "examples", "servers", "security", "securityschemes", "callbacks", "links", "webhooks", "oneof", "anyof", "allof":
+							return false
+						}
+					}
+				}
+				if !walk(depth + 1) {
+					return false
+				}
+			}
+			_, e = d.Token()
+			return e == nil
+		}
+		if s, ok := t.(string); ok && importing && (len(s) > 512 || strings.Contains(strings.ToLower(s), "bearer ")) {
+			return false
+		}
+		return true
+	}
+	return walk(0) && d.Decode(new(any)) == io.EOF
+}
+func flat(v shape) bool {
+	return scalar(v.Type) && v.Items == nil && v.Properties == nil && v.Required == nil
+}
+func fields(v shape) bool {
+	if v.Type != "object" || v.Items != nil || len(v.Properties) == 0 {
+		return false
+	}
+	for _, n := range v.Required {
+		if _, ok := v.Properties[n]; !ok {
+			return false
+		}
+	}
+	for _, p := range v.Properties {
+		if !flat(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// Import selects exactly one inline operation. Neither URLs nor credentials
+// are ever copied from the document.
+func Import(data []byte, id string) (*Spec, error) {
+	var doc struct {
+		OpenAPI string
+		Info    json.RawMessage
+		Paths   map[string]map[string]json.RawMessage
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if id == "" || len(data) > 30000 || !Unique(data, true) || d.Decode(&doc) != nil || !version.MatchString(doc.OpenAPI) {
+		return nil, bad
+	}
+	ids := map[string]bool{}
+	var chosen *Spec
+	for path, methods := range doc.Paths {
+		for method, raw := range methods {
+			var head struct{ OperationID string }
+			if json.Unmarshal(raw, &head) != nil || head.OperationID == "" || ids[head.OperationID] {
+				return nil, bad
+			}
+			ids[head.OperationID] = true
+			if head.OperationID != id {
+				continue
+			}
+			var op operation
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&op) != nil || op.Deprecated || method != strings.ToLower(method) {
+				return nil, bad
+			}
+			s := &Spec{Method: strings.ToUpper(method), Path: path, Inputs: map[string]Field{}, Outputs: map[string]Column{}}
+			for _, p := range op.Parameters {
+				if !flat(p.Schema) || p.In == "body" || s.Inputs[p.Name].Type != "" {
+					return nil, bad
+				}
+				s.Inputs[p.Name] = Field{In: p.In, Target: p.Name, Type: p.Schema.Type, Required: p.Required}
+			}
+			if body := op.RequestBody; body != nil {
+				v := body.Content["application/json"].Schema
+				if len(body.Content) != 1 || !fields(v) || !body.Required && len(v.Required) > 0 {
+					return nil, bad
+				}
+				required := map[string]bool{}
+				for _, k := range v.Required {
+					required[k] = true
+				}
+				for k, p := range v.Properties {
+					if s.Inputs[k].Type != "" {
+						return nil, bad
+					}
+					s.Inputs[k] = Field{In: "body", Target: k, Type: p.Type, Required: required[k]}
+				}
+			}
+			found := false
+			for status, resp := range op.Responses {
+				if !strings.HasPrefix(status, "2") {
+					continue
+				}
+				if found || status != "200" && status != "201" || len(resp.Content) != 1 {
+					return nil, bad
+				}
+				found = true
+				v := resp.Content["application/json"].Schema
+				if v.Type == "array" && v.Items != nil && v.Properties == nil && v.Required == nil {
+					s.Many = true
+					v = *v.Items
+				}
+				if !fields(v) {
+					return nil, bad
+				}
+				for k, p := range v.Properties {
+					switch k {
+					case "subject", "project", "requestId":
+						if p.Type != "string" {
+							return nil, bad
+						}
+					case "receiptId":
+						if p.Type != "integer" {
+							return nil, bad
+						}
+					default:
+						s.Outputs[k] = Column{Type: p.Type, Path: k}
+					}
+				}
+			}
+			if !found || s.Validate() != nil {
+				return nil, bad
+			}
+			chosen = s
+		}
+	}
+	if chosen == nil {
+		return nil, bad
+	}
+	return chosen, nil
+}
