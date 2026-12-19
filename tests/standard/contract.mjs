@@ -42,6 +42,16 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/federations")) {
+                assert.deepEqual(req.postDataJSON(), { source: "adjust" });
+                return route.fulfill({
+                    json: {
+                        system: "assets",
+                        operation: "submit",
+                        pin: "a".repeat(64),
+                    },
+                });
+            }
             if (path.endsWith("/sandbox")) {
                 assert.deepEqual(req.postDataJSON(), {
                     Profile: "sandbox",
@@ -383,6 +393,17 @@ try {
         click("Submit for review"),
     ]);
     assert.equal(commands.at(-1).Manifest.Operation, "submit");
+    await form.getByLabel("Upstream alias (optional)").fill("adjust");
+    await click("Inspect upstream contract");
+    await form.getByText("R2 Approval required").waitFor();
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Submit for review"),
+    ]);
+    assert.equal(commands.at(-1).Manifest.Operation, "submit");
+    assert.equal(commands.at(-1).Manifest.source, "adjust");
+    assert.equal(commands.at(-1).Manifest.pin, "a".repeat(64));
+    assert.equal(commands.at(-1).Manifest.contract, undefined);
     state.state.Releases.old = {
         ID: "old",
         System: "assets",

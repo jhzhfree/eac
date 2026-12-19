@@ -336,7 +336,8 @@ function inspectSource(source: string, apply = false) {
       if ("system" in res && res.system !== manifest.value.System)
         throw Error(t("联邦来源与业务系统不匹配"));
       manifest.value.pin = res.pin;
-      manifest.value.Operation = "list";
+      manifest.value.Operation =
+        "operation" in res && res.operation === "submit" ? "submit" : "list";
     }
     inspection.value = JSON.stringify(res, null, 2);
   });
@@ -435,7 +436,12 @@ function submitCandidate() {
   }
 }
 function example(r: Release) {
-  if (r.mcp) return sampleValue(r.mcp);
+  if (r.mcp) {
+    const args = sampleValue(r.mcp);
+    return r.Operation === "submit" && args && typeof args === "object"
+      ? { ...args, key: "unique_key" }
+      : args;
+  }
   if (!r.contract)
     return r.Operation === "list"
       ? { page: 0 }
@@ -1159,7 +1165,10 @@ onMounted(() => {
             v-model="manifest.Tool"
             :placeholder="t('工具')"
             required
-          /><select v-if="!profile" v-model="manifest.Operation">
+          /><select
+            v-if="!profile && !manifest.source"
+            v-model="manifest.Operation"
+          >
             <option value="list">{{ t("R0 查询") }}</option>
             <option value="create">{{ t("R1 创建") }}</option>
             <option value="submit">{{ t("R2 审批提交") }}</option></select
@@ -1204,13 +1213,13 @@ onMounted(() => {
           >
             {{ t("核对上游契约") }}
           </button>
-          <code v-if="manifest.pin">{{ manifest.pin }}</code>
-          <button
-            :disabled="
-              !!manifest.source &&
-              (!manifest.pin || manifest.Operation !== 'list')
-            "
+          <template v-if="manifest.pin"
+            ><b>{{
+              t(manifest.Operation === "submit" ? "R2 审批提交" : "R0 查询")
+            }}</b
+            ><code>{{ manifest.pin }}</code></template
           >
+          <button :disabled="!!manifest.source && !manifest.pin">
             {{ t("提交审核") }}
           </button>
         </form>
