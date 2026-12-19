@@ -199,6 +199,17 @@ func TestReceiptBatch(t *testing.T) {
 		t.Fatal("stale")
 	}
 	y["version"] = 0
+	if _, err := a.DB.Exec(ctx, `WITH n AS (INSERT INTO eac_notice(system,kind,tool,previous,revision,risk,audience) VALUES('other','activate','lookup','a','b','review','{}') RETURNING id)
+ INSERT INTO eac_delivery(notice,channel,pin,receipt_state) SELECT id,'other','pin','mismatch' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	var outside string
+	if e := a.DB.QueryRow(ctx, "SELECT notice::text FROM eac_delivery WHERE channel='other'").Scan(&outside); e != nil {
+		t.Fatal(e)
+	}
+	if run(ops, "hold", x, M{"notice": outside, "channel": "other", "version": 0}) != conflict {
+		t.Fatal("mixed scope")
+	}
 	results := make(chan error, 2)
 	go func() { results <- run(ops, "hold", x, y) }()
 	go func() { results <- run(ops, "hold", y, x) }()

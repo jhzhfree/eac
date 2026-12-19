@@ -2,13 +2,14 @@ package pilot
 
 import (
 	"bytes"
-	"github.com/jhzhfree/eac/internal/iam"
 	"io"
 	"net/http"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jhzhfree/eac/internal/contract"
+	"github.com/jhzhfree/eac/internal/iam"
 )
 
 type receiptTarget struct {
@@ -57,7 +58,8 @@ func (a *App) resolveReceipt(r *http.Request, u Actor) (M, error) {
 		return x.Notice < y.Notice
 	})
 	for i, x := range b.Items {
-		if len(x.Notice) != 36 || !valid(x.Channel) || x.Version == nil || *x.Version < 0 || i > 0 && b.Items[i-1].Notice == x.Notice && b.Items[i-1].Channel == x.Channel {
+		var id pgtype.UUID
+		if id.Scan(x.Notice) != nil || id.String() != x.Notice || !valid(x.Channel) || x.Version == nil || *x.Version < 0 || i > 0 && b.Items[i-1].Notice == x.Notice && b.Items[i-1].Channel == x.Channel {
 			return nil, invalid
 		}
 	}
@@ -71,7 +73,7 @@ func (a *App) resolveReceipt(r *http.Request, u Actor) (M, error) {
 	for _, x := range b.Items {
 		tag, e := tx.Exec(ctx, `WITH candidate AS (
  SELECT d.notice,d.channel,d.receipt_state FROM eac_delivery d JOIN eac_notice n ON n.id=d.notice
- WHERE d.notice::text=$1 AND d.channel=$2 AND d.receipt_version=$3 AND d.owner=''
+ WHERE d.notice=$1 AND d.channel=$2 AND d.receipt_version=$3 AND d.owner=''
  AND ($4='' OR n.system=$4)
  AND (d.receipt_state IN ('mismatch','unavailable') OR (d.receipt_state='held' AND $5='recheck'))
  FOR UPDATE OF d), changed AS (
