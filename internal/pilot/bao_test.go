@@ -116,7 +116,7 @@ func TestBao(t *testing.T) {
 		t.Fatal("exclusive lock")
 	}
 	q.dir.Close()
-	if a.OpenLeaseQueue(dir, old.cfg.TokenFile) == nil {
+	if os.WriteFile(key+".wrong", []byte(iam.ID()), 0600) != nil || a.OpenLeaseQueue(dir, key+".wrong") == nil {
 		t.Fatal("wrong key")
 	}
 	if a.OpenLeaseQueue(dir, key) != nil || len(a.bao.pending) != 1 {
@@ -171,7 +171,28 @@ func TestBaoLive(t *testing.T) {
 	if err := a.RegisterBao(string(cfg)); err != nil {
 		t.Fatal(err)
 	}
-	openTestQueue(t, &a)
+	phase := os.Getenv("EAC_TEST_BAO_PHASE")
+	if phase == "" {
+		openTestQueue(t, &a)
+	} else {
+		if err := a.OpenLeaseQueue("/fixture/leases", "/fixture/queue.key"); err != nil {
+			t.Fatal("persistent queue", err)
+		}
+		switch phase {
+		case "restart":
+			if len(a.bao.pending) != 1 {
+				t.Fatal("missing pending lease")
+			}
+			a.bao.retry(t.Context())
+			if len(a.bao.pending) != 0 || len(a.bao.slots) != 0 {
+				t.Fatal("lease not acknowledged")
+			}
+			return
+		case "crash":
+		default:
+			t.Fatal("fixture phase")
+		}
+	}
 	b := AccountBinding{System: "assets", Name: "service", Auth: "bearer", Project: "ops", Version: "bao:1"}
 	p := a.rest["assets"].bind(b)
 	first, e := a.resolve(t.Context(), p)
@@ -187,6 +208,9 @@ func TestBaoLive(t *testing.T) {
 		member, e := a.resolve(t.Context(), a.rest["assets"].bind(b))
 		if e != nil || len(member.secret) != 40 {
 			t.Fatal("issue", e)
+		}
+		if phase == "crash" {
+			os.Exit(42)
 		}
 		member.finish()
 		if len(a.bao.slots) != 0 {
