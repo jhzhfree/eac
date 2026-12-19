@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +38,7 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 	default:
 		return noop, invalid
 	}
-	if a.bao == nil || dir != "" || replica != "" || key == a.bao.cfg.TokenFile {
+	if a.bao == nil || dir != "" || replica != "" || !filepath.IsAbs(key) || filepath.Clean(key) == filepath.Clean(a.bao.cfg.TokenFile) {
 		return noop, invalid
 	}
 	secret, e := tokenFile(key)
@@ -49,12 +50,15 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if file := os.Getenv("EAC_LEASE_DSN_FILE"); file != "" {
+		if !filepath.IsAbs(file) || filepath.Clean(file) == filepath.Clean(key) {
+			return noop, invalid
+		}
 		dsn, e := tokenFile(file)
 		if e != nil {
 			return noop, invalid
 		}
 		u, e := url.Parse(dsn)
-		if e != nil || u.Hostname() == "" || a.Backend.Environment != "test" && (u.Query().Get("sslmode") != "verify-full" || u.Query().Get("target_session_attrs") != "read-write") {
+		if e != nil || u.Hostname() == "" || u.Scheme != "postgres" && u.Scheme != "postgresql" || a.Backend.Environment != "test" && (u.Query().Get("sslmode") != "verify-full" || u.Query().Get("target_session_attrs") != "read-write") {
 			return noop, invalid
 		}
 		db, e = pgxpool.New(ctx, dsn)

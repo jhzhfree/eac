@@ -1,5 +1,8 @@
 services:
+  postgres:
+    networks: [default, leasequeue]
   worker:
+    networks: [leasequeue]
     environment:
       EAC_BAO: ${WORKER_BAO:?set OpenBao configuration}
       EAC_LEASE_MODE: postgres
@@ -7,3 +10,6 @@ services:
       EAC_LEASE_DSN_FILE: /run/eac/bao/queue.dsn
     volumes:
       - ${WORKER_BAO_DIR:?set local token directory}:/run/eac/bao:ro
+networks:
+  leasequeue:
+    internal: true
