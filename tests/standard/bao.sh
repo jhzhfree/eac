@@ -6,8 +6,8 @@ dir=$(mktemp -d)
 cleanup() {
     for id in ${bao:-} ${pg:-}; do docker stop -t 2 "$id" >/dev/null || true; done
     if [ -n "${net:-}" ]; then docker network rm "$net" >/dev/null || true; fi
-    rm -f "$dir/test" "$dir/ca" "$dir/token" "$dir/queue.key" "$dir/leases/"*.lease
-    if [ -d "$dir/leases" ]; then rmdir "$dir/leases"; fi
+    rm -f "$dir/test" "$dir/ca" "$dir/token" "$dir/queue.key" "$dir/leases/"*/*.lease
+    if [ -d "$dir/leases" ]; then rmdir "$dir/leases/first" "$dir/leases/second" "$dir/leases"; fi
     rmdir "$dir"
 }
 trap cleanup EXIT
@@ -45,7 +45,7 @@ for i in 1 2; do
     cli kv put secret/test/local/assets/service system=assets name=service project=ops auth=bearer \
         environment=test zone=local endpoint=https://assets.example secret="$(openssl rand -hex 32)" >/dev/null
 done
-mkdir "$dir/leases"
+mkdir -p "$dir/leases/first" "$dir/leases/second"
 openssl rand -hex 32 >"$dir/queue.key"
 run_fixture() {
 docker run --rm --network "$net" -v "$dir:/fixture:ro" -v "$dir/leases:/fixture/leases:rw" -e EAC_TEST_BAO_PHASE="$1" -e SSL_CERT_FILE=/fixture/ca \
@@ -65,3 +65,11 @@ test "$(count_roles)" = 1
 run_fixture restart
 test "$(count_roles)" = 0
 echo "PASS: temporary PostgreSQL login count 0 -> 1 -> 0 across process exit and restart"
+
+status=0
+run_fixture crash || status=$?
+test "$status" = 42
+test "$(count_roles)" = 1
+run_fixture takeover
+test "$(count_roles)" = 0
+echo "PASS: second replica revoked first replica's lease"

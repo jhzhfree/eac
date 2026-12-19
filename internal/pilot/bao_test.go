@@ -175,10 +175,21 @@ func TestBaoLive(t *testing.T) {
 	if phase == "" {
 		openTestQueue(t, &a)
 	} else {
-		if err := a.OpenLeaseQueue("/fixture/leases", "/fixture/queue.key"); err != nil {
+		replica := "first"
+		if phase == "takeover" {
+			replica = "second"
+		}
+		if err := a.OpenReplicaQueue("/fixture/leases", "/fixture/queue.key", replica); err != nil {
 			t.Fatal("persistent queue", err)
 		}
 		switch phase {
+		case "takeover":
+			a.sweepLeases(t.Context())
+			files, e := os.ReadDir("/fixture/leases/first")
+			if e != nil || len(files) != 0 {
+				t.Fatal("failed takeover")
+			}
+			return
 		case "restart":
 			if len(a.bao.pending) != 1 {
 				t.Fatal("missing pending lease")

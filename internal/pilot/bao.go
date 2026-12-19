@@ -29,6 +29,7 @@ type baoConfig struct {
 	Roles                               map[string]leaseRole
 }
 type baoClient struct {
+	group   *leaseGroup
 	queue   *leaseQueue
 	cfg     baoConfig
 	backend *Backend
@@ -241,13 +242,13 @@ func (a *App) RunLeaseCleanup(ctx context.Context) {
 	if a.bao == nil {
 		return
 	}
-	a.bao.retry(ctx)
+	a.sweepLeases(ctx)
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			a.bao.retry(ctx)
+			a.sweepLeases(ctx)
 		case <-ctx.Done():
 			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 			a.bao.retry(final)

@@ -81,7 +81,7 @@ func main() {
 	if raw := os.Getenv("EAC_BAO"); raw != "" && a.RegisterBao(raw) != nil {
 		log.Fatal("invalid OpenBao configuration")
 	}
-	if a.OpenLeaseQueue(os.Getenv("EAC_LEASE_DIR"), os.Getenv("EAC_LEASE_KEY_FILE")) != nil {
+	if a.OpenReplicaQueue(os.Getenv("EAC_LEASE_DIR"), os.Getenv("EAC_LEASE_KEY_FILE"), os.Getenv("EAC_LEASE_REPLICA")) != nil {
 		log.Fatal("lease queue unavailable")
 	}
 	if raw := os.Getenv("MCP_SOURCES"); raw != "" && a.RegisterSources(raw) != nil {

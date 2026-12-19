@@ -39,6 +39,13 @@ func (a *App) OpenLeaseQueue(dir, keyFile string) error {
 	if e != nil || len(key) < 32 || !filepath.IsAbs(dir) || b.queue != nil {
 		return invalid
 	}
+	return a.loadQueue(dir, key)
+}
+
+var queueBusy = errors.New("lease queue owned")
+
+func (a *App) loadQueue(dir, key string) error {
+	b := a.bao
 	root, e := os.Open(dir)
 	if e != nil {
 		return unavailable
@@ -50,7 +57,13 @@ func (a *App) OpenLeaseQueue(dir, keyFile string) error {
 		}
 	}()
 	st, e := root.Stat()
-	if e != nil || syscall.Access(dir, 3) != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 || syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	if e != nil || syscall.Access(dir, 3) != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		return unavailable
+	}
+	if e := syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		if errors.Is(e, syscall.EWOULDBLOCK) {
+			return queueBusy
+		}
 		return unavailable
 	}
 	q := &leaseQueue{root, &App{StorageKey: key}, digest([]string{"lease-v1", b.cfg.Endpoint, a.Backend.Zone, a.Backend.Environment})}
