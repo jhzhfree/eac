@@ -61,7 +61,7 @@ for i in $(seq 1 30); do
     sleep 1
 done
 sql(){ docker exec -i "$id-db" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
-sql -Atc "SELECT name||'='||setting||coalesce(unit,'') FROM pg_settings WHERE name IN
+sql -Atc "SELECT name||'='||current_setting(name) FROM pg_settings WHERE name IN
  ('checkpoint_timeout','checkpoint_completion_target','max_wal_size','shared_buffers','fsync','synchronous_commit')
  ORDER BY name"
 password=$(openssl rand -hex 24)

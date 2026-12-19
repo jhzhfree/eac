@@ -117,7 +117,14 @@ class Lab(ExitStack):
 def capacity(remote: bool, folder: Path):
     with Lab(["db", "cache", "mock", "gw0", "gw1", "gw2", "load"], remote) as lab:
         lab.network()
-        lab.database()
+        profile = os.getenv("EAC_DB_PROFILE", "default")
+        require(profile in ("default", "steady"), "unknown database profile")
+        params = ["-c", "shared_buffers=512MB", "-c", "max_wal_size=4GB",
+                  "-c", "checkpoint_timeout=15min", "-c", "checkpoint_completion_target=0.95"]
+        lab.database(*(params if profile == "steady" else []))
+        print(lab.sql("db", """SELECT name||'='||current_setting(name) FROM pg_settings WHERE name IN
+              ('checkpoint_timeout','checkpoint_completion_target','max_wal_size','shared_buffers',
+               'fsync','synchronous_commit') ORDER BY name"""), flush=True)
         lab.start("cache", REDIS, "redis-server", "--protected-mode", "no")
         password = secrets.token_hex(24)
         lab.sql("db", f"CREATE ROLE bench_gateway LOGIN PASSWORD '{password}';")
