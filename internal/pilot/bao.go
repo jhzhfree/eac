@@ -25,6 +25,7 @@ type leaseRole struct {
 	Write                                               bool
 }
 type baoConfig struct {
+	Reconcile                           []string `json:"reconcile,omitempty"`
 	Endpoint, Network, TokenFile, Mount string
 	Roles                               map[string]leaseRole
 }
@@ -56,6 +57,13 @@ func (a *App) RegisterBao(raw string) error {
 		if !valid(role, p.Name, p.Project, p.Mount, p.Field) || profile == nil || profile.backend.Zone != a.Backend.Zone || profile.Endpoint != p.Endpoint || p.Auth != "apiKey" && p.Auth != "bearer" {
 			return invalid
 		}
+	}
+	seen := map[string]bool{}
+	for _, role := range c.Reconcile {
+		if _, ok := c.Roles[role]; !ok || seen[role] {
+			return invalid
+		}
+		seen[role] = true
 	}
 	a.bao = &baoClient{cfg: c, backend: backend, pending: map[string]time.Time{}, slots: make(chan struct{}, 128)}
 	return nil
@@ -106,6 +114,9 @@ func (b *baoClient) call(ctx context.Context, method, path string, payload []byt
 			return nil
 		}
 		return unavailable
+	}
+	if method == "LIST" && resp.StatusCode == 404 {
+		return noInventory
 	}
 	if resp.StatusCode != 200 {
 		return unavailable
@@ -174,6 +185,14 @@ func (b *baoClient) issue(ctx context.Context, p *restProfile) (*restProfile, er
 	case b.slots <- struct{}{}:
 	default:
 		return nil, unavailable
+	}
+	if b.group != nil {
+		lock, e := b.group.lock(ctx, false)
+		if e != nil {
+			<-b.slots
+			return nil, unavailable
+		}
+		defer lock.Close()
 	}
 	var result struct {
 		ID       string `json:"lease_id"`

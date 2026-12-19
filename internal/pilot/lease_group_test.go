@@ -1,6 +1,8 @@
 package pilot
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -70,5 +72,57 @@ func TestLeaseGroup(t *testing.T) {
 	wg.Wait()
 	if files, e := os.ReadDir(q.dir.Name()); e != nil || len(files) != 0 || count.Load() != 2 {
 		t.Fatal("duplicate or missing takeover")
+	}
+}
+
+func TestLeaseInventory(t *testing.T) {
+	var revokes atomic.Int32
+	replicas := leaseReplicas(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sys/leases/lookup/apps/creds/reader/":
+			if r.Method != "LIST" {
+				t.Error("expected LIST")
+			}
+			write(w, 200, M{"data": M{"keys": []string{"orphan", "active", "orphan"}}})
+		case "/v1/sys/leases/revoke":
+			var body M
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["lease_id"] != "apps/creds/reader/orphan" {
+				t.Error("wrong lease")
+			}
+			revokes.Add(1)
+			w.WriteHeader(204)
+		default:
+			t.Error("unconfigured role")
+		}
+	})
+	b := replicas[1].bao
+	b.cfg.Reconcile = []string{"reader"}
+	prefix := "apps/creds/reader/"
+	ctx := t.Context()
+	issuer, e := replicas[0].bao.group.lock(ctx, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	paused, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if n, e := b.compensate(paused, prefix, []string{"active"}); e == nil || n != 0 {
+		t.Fatal("raced issuance")
+	}
+	if e := replicas[0].bao.queue.store(prefix+"active", time.Now().Add(time.Minute)); e != nil {
+		t.Fatal(e)
+	}
+	issuer.Close()
+	if n, e := b.compensate(ctx, prefix, []string{"valid", "../other"}); e == nil || n != 0 {
+		t.Fatal("invalid suffix")
+	}
+	b.reconcile(ctx)
+	replicas[2].bao.cfg.Reconcile = []string{"reader"}
+	replicas[2].bao.reconcile(ctx)
+	if len(b.pending) != 1 || len(replicas[2].bao.pending) != 0 {
+		t.Fatal("duplicate compensation")
+	}
+	b.retry(ctx)
+	if revokes.Load() != 1 || len(b.slots) != 0 {
+		t.Fatal("missing compensation")
 	}
 }

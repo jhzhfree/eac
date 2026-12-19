@@ -73,3 +73,10 @@ test "$(count_roles)" = 1
 run_fixture takeover
 test "$(count_roles)" = 0
 echo "PASS: second replica revoked first replica's lease"
+
+# Simulate loss of the provider response before any replica could journal it.
+cli read database/creds/reader >/dev/null
+test "$(count_roles)" = 1
+run_fixture inventory
+test "$(count_roles)" = 0
+echo "PASS: unjournaled lease reconciled from dedicated role inventory"

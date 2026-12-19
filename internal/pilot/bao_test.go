@@ -183,6 +183,17 @@ func TestBaoLive(t *testing.T) {
 			t.Fatal("persistent queue", err)
 		}
 		switch phase {
+		case "inventory":
+			a.bao.cfg.Reconcile = []string{"reader"}
+			a.sweepLeases(t.Context())
+			if len(a.bao.pending) != 1 {
+				t.Fatal("missing compensation")
+			}
+			a.bao.retry(t.Context())
+			if len(a.bao.pending) != 0 {
+				t.Fatal("compensation not confirmed")
+			}
+			return
 		case "takeover":
 			a.sweepLeases(t.Context())
 			files, e := os.ReadDir("/fixture/leases/first")

@@ -18,6 +18,9 @@ type leaseGroup struct {
 // OpenReplicaQueue enables takeover only on an explicitly provisioned shared
 // root. A missing mount or replica directory must never create an empty queue.
 func (a *App) OpenReplicaQueue(root, keyFile, replica string) error {
+	if replica == "" && a.bao != nil && len(a.bao.cfg.Reconcile) > 0 {
+		return invalid
+	}
 	if replica == "" {
 		return a.OpenLeaseQueue(root, keyFile)
 	}
@@ -84,6 +87,9 @@ func (a *App) sweepLeases(ctx context.Context) {
 		if e := a.drainReplica(ctx, filepath.Join(g.root, name)); e != nil && e != queueBusy {
 			log.Print("credential.takeover.failed")
 		}
+	}
+	if len(b.cfg.Reconcile) > 0 {
+		b.reconcile(ctx)
 	}
 }
 
