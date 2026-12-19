@@ -13,7 +13,14 @@ import (
 )
 
 // StandardSchema adds job state to the existing single-enterprise ledger.
-const StandardSchema = brokerSchema + `CREATE TABLE IF NOT EXISTS eac_rotation(
+const StandardSchema = brokerSchema + `CREATE TABLE IF NOT EXISTS eac_notice(
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),created timestamptz NOT NULL DEFAULT clock_timestamp(),
+ system text NOT NULL,kind text NOT NULL,tool text NOT NULL,previous text NOT NULL,revision text NOT NULL,
+ risk text NOT NULL,audience jsonb NOT NULL);
+ CREATE INDEX IF NOT EXISTS eac_notice_latest ON eac_notice(created DESC);
+ CREATE TABLE IF NOT EXISTS eac_notice_read(notice uuid REFERENCES eac_notice(id),reader text NOT NULL,
+ acknowledged timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(notice,reader));
+ CREATE TABLE IF NOT EXISTS eac_rotation(
  account text PRIMARY KEY, owner uuid NOT NULL, until_at timestamptz NOT NULL);
  ALTER TABLE control ADD COLUMN IF NOT EXISTS generation uuid NOT NULL DEFAULT gen_random_uuid();
  CREATE OR REPLACE FUNCTION eac_control_changed() RETURNS trigger LANGUAGE plpgsql AS $$

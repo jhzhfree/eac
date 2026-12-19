@@ -125,6 +125,7 @@ func TestRemoteDrift(t *testing.T) {
 		if e != nil || after.Releases[id].Status != "quarantined" || after.Version != 2 {
 			t.Fatal("drift", e)
 		}
+		checkNotice(t, &a, handler, keyForAuthor)
 		mode.Store(0)
 		submit("", 2, 201)
 		after, e = a.state(ctx)

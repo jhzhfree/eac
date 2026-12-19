@@ -189,6 +189,15 @@ func (a *App) isolate(ctx context.Context, r Release, next *contract.Spec, reaso
 		}
 		s.Drifts[r.ID] = report
 		detail["analysis"] = report
+		to := audience{}
+		for _, sub := range s.Grants {
+			if sub.Release == old.ID && (sub.Status == "approved" || sub.Status == "pending") && sub.Expires > report.At.Unix() {
+				to.add(sub)
+			}
+		}
+		if notifyContract(ctx, tx, old, "", "quarantine", report.Risk, to) != nil {
+			return unavailable
+		}
 	}
 	old.Status = "quarantined"
 	s.Releases[r.ID] = old

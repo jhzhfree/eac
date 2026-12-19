@@ -61,7 +61,7 @@ func (a *App) Handler(static string) http.Handler {
 		}
 		write(w, 200, M{"ready": true})
 	})
-	for _, path := range []string{"POST /admin/v1/federations", "POST /admin/v1/imports/operations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/workers", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
+	for _, path := range []string{"POST /admin/v1/federations", "POST /admin/v1/imports/operations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/notifications", "POST /admin/v1/notifications", "GET /admin/v1/workers", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
 	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
@@ -124,6 +124,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	reject := func(e error) { a.reject(w, r, u.ID, e) }
 	switch r.URL.Path {
+	case "/admin/v1/notifications":
+		result, e := a.notices(r, u)
+		if e != nil {
+			reject(e)
+			return
+		}
+		write(w, 200, result)
 	case "/admin/v1/workers":
 		if u.Role != "operator" || a.scope(u) != "" {
 			reject(denied)
