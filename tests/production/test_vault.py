@@ -1,6 +1,7 @@
 import sys
 import unittest
 import tempfile
+from contextlib import nullcontext
 from unittest.mock import patch
 from pathlib import Path
 
@@ -20,6 +21,8 @@ class AgeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(vault.ENV, {
                 "DEPLOYMENT": "fixture", "KEY_VERSION": "v1", "EAC_DB": "app",
                 "IDENTITY_DB": "id", "CONFIG_BUNDLE": "fixture"}), \
+                patch.object(vault, "paired_sessions", return_value=nullcontext({"EAC_DB": "one", "IDENTITY_DB": "two"})), \
+                patch.object(vault, "sql", return_value=b"t"), patch.object(vault, "sha", return_value="ok"), \
                 patch.object(vault, "seal"), patch.object(vault, "watermark", return_value="0/123"), \
                 patch.object(vault, "closed_epoch", side_effect=[b"one", b"two"]):
             folder = Path(tmp) / "backup"

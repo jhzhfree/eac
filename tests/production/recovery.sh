@@ -64,6 +64,7 @@ vault prune "$dir/audit"
 test "$(echo "SELECT count(*) FROM events WHERE action='expired' OR action='hold'" | sql)" = 1
 test "$(echo "SELECT action FROM events WHERE seq=1" | sql)" = hold
 echo "PASS independent archive, restore to staging and legal hold"
+python3 -B tests/production/barrier.py
 vault backup "$dir/checkpoint"
 vault verify-backup "$dir/checkpoint"
 echo "UPDATE control SET data=jsonb_set(data,'{Blocked,device/agent}','true');" | sql
@@ -72,6 +73,17 @@ echo "UPDATE identity_fixture SET disabled=true WHERE id='demo'" | psql_db "$IDE
 echo "COPY (SELECT id FROM identity_fixture WHERE disabled) TO STDOUT" | psql_db "$IDENTITY_DB" >"$dir/disabled"
 export P4_CONTAINER=${P4_TARGET:-$source_db} P4_IDENTITY_CONTAINER=${P4_IDENTITY_TARGET:-$source_identity}
 export EAC_DB=restore_$EAC_DB IDENTITY_DB=restore_$IDENTITY_DB
+(
+ export EAC_DB=partial_$suffix IDENTITY_DB=other_$suffix
+ echo "CREATE DATABASE $EAC_DB" | on_db "$P4_CONTAINER" postgres
+ echo "CREATE DATABASE $IDENTITY_DB" | on_db "$P4_IDENTITY_CONTAINER" postgres
+ # Inject a late config extraction failure after the SQL restores commit.
+ expect_failure vault restore "$dir/checkpoint" --config-out "$dir/missing/config"
+ test "$(echo "SELECT NOT ready FROM eac_guard" | sql)" = t
+ expect_failure sql <deploy/production/activate.sql
+ grep -q 'incomplete paired restore' "$dir/unexpected"
+ echo "PASS interrupted paired restore cannot activate"
+)
 start=$(date +%s)
 incident=$(python3 -c 'from datetime import datetime,timezone;print(datetime.now(timezone.utc).isoformat())')
 expect_failure vault restore "$dir/checkpoint" --config-out "$dir/restored" --incident-at 2000-01-01T00:00:00Z

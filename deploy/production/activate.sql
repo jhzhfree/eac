@@ -3,6 +3,9 @@ BEGIN;
 LOCK TABLE calls,eac_guard IN SHARE ROW EXCLUSIVE MODE;
 DO $$
 BEGIN
+ IF to_regnamespace('eac_restore_pending') IS NOT NULL THEN
+  RAISE EXCEPTION 'incomplete paired restore';
+ END IF;
  IF EXISTS (SELECT FROM calls WHERE status IN ('RUNNING','LEASED','DISPATCHING','UNKNOWN')) THEN
   RAISE EXCEPTION 'unresolved invocations';
  END IF;

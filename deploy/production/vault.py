@@ -1,5 +1,6 @@
 """Signed, encrypted dual-database checkpoints and independent audit archives."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -79,20 +80,82 @@ def check_age(checkpoint: str, incident: str) -> float:
     return seconds
 
 
+LOCK_TABLES = r"""
+DO $guard$
+DECLARE item record;
+BEGIN
+    FOR item IN SELECT n.nspname,c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.relkind IN ('r','p') AND n.nspname NOT LIKE 'pg\_%'
+        AND n.nspname<>'information_schema' ORDER BY c.oid
+    LOOP
+        EXECUTE format('LOCK TABLE ONLY %I.%I IN SHARE MODE NOWAIT',item.nspname,item.relname);
+    END LOOP;
+END $guard$;
+"""
+
+
+def ask(session, statement: str) -> str:
+    session.stdin.write(statement + "\n")
+    session.stdin.flush()
+    result = session.stdout.readline().strip()
+    if not result:
+        raise RuntimeError("lost checkpoint session")
+    return result
+
+
+@contextmanager
+def paired_sessions(freeze: bool):
+    # The same transaction lock in both databases detects alias DSNs and
+    # also prevents a second vault operation from reusing either target.
+    with ExitStack() as stack:
+        sessions = {}
+        for db in ("EAC_DB", "IDENTITY_DB"):
+            cmd = pg("psql", db, "-XqAt", "-v", "ON_ERROR_STOP=1")
+            session = stack.enter_context(sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True))
+            sessions[db] = session
+            if ask(session, "BEGIN; SELECT pg_try_advisory_xact_lock(71475312);") != "t":
+                raise RuntimeError("busy or duplicate checkpoint database")
+            if freeze:
+                if ask(session, LOCK_TABLES + "SELECT 1;") != "1":
+                    raise RuntimeError("failed to freeze source tables")
+        # Export only after both write barriers are in place.
+        snapshots = {}
+        if freeze:
+            for db, session in sessions.items():
+                token = ask(session, "SELECT pg_export_snapshot();")
+                if not re.fullmatch(r"[0-9A-F]+-[0-9A-F]+-[0-9]+", token):
+                    raise RuntimeError("invalid snapshot")
+                snapshots[db] = token
+        yield snapshots
+        for session in sessions.values():
+            if ask(session, "SELECT 1;") != "1":
+                raise RuntimeError("lost database guard")
+        # Closing psql stdin rolls back both lock-only transactions.
+
+
 def create(folder: Path, kind: str) -> None:
     folder.mkdir(mode=0o700, exist_ok=False)
     info = {"type": kind, "utc": datetime.now(timezone.utc).isoformat(),
             "deployment": ENV["DEPLOYMENT"], "keyVersion": ENV["KEY_VERSION"]}
     if kind == "backup":
-        epoch = closed_epoch()
-        info["wal"] = {}
-        for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
-            before = watermark(db)
-            seal(folder, label, pg("pg_dump", db, "-Fc", "--no-owner", "--no-acl"))
-            info["wal"][label] = {"before": before, "after": watermark(db)}
-        seal(folder, "config", ["cat", "--", ENV["CONFIG_BUNDLE"]])
-        if closed_epoch() != epoch:
-            raise RuntimeError("gateway epoch changed during checkpoint")
+        info["barrier"] = "paired-share-v1"
+        with paired_sessions(True) as snapshots:
+            epoch = closed_epoch()
+            if sql("SELECT to_regnamespace('eac_restore_pending') IS NULL").strip() != b"t":
+                raise RuntimeError("partial restore cannot be backed up")
+            bundle = Path(ENV["CONFIG_BUNDLE"])
+            digest = sha(bundle)
+            info["wal"] = {}
+            for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
+                before = watermark(db)
+                seal(folder, label, pg("pg_dump", db, "-Fc", "--no-owner", "--no-acl", "--snapshot", snapshots[db]))
+                info["wal"][label] = {"before": before, "after": watermark(db)}
+            seal(folder, "config", ["cat", "--", ENV["CONFIG_BUNDLE"]])
+            if digest != sha(bundle):
+                raise RuntimeError("configuration changed during checkpoint")
+            if closed_epoch() != epoch:
+                raise RuntimeError("gateway epoch changed during checkpoint")
         info["completed"] = datetime.now(timezone.utc).isoformat()
     else:
         seal(folder, "events", pg("psql", "EAC_DB", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", COPY))
@@ -118,6 +181,12 @@ def restore(folder: Path, config: Path, incident: str | None = None) -> None:
         if "completed" not in meta or datetime.fromisoformat(meta["completed"]) > datetime.fromisoformat(incident):
             raise RuntimeError("checkpoint not complete at incident")
         print(f"checkpoint_age_seconds={age:.3f}")
+    with paired_sessions(False):
+        restore_pair(folder, config)
+    sql("DROP SCHEMA eac_restore_pending")
+
+
+def restore_pair(folder: Path, config: Path) -> None:
     if config.exists() or ENV["EAC_DB"] == ENV["IDENTITY_DB"]:
         raise RuntimeError("use distinct empty recovery targets")
     for db in ["EAC_DB", "IDENTITY_DB"]:
@@ -128,6 +197,8 @@ def restore(folder: Path, config: Path, incident: str | None = None) -> None:
         # Check all keys and ciphertext before writing either database.
         for label in FILES["backup"]:
             sp.run([*cipher(home, label), "-d", str(folder / label)], stdout=sp.DEVNULL, check=True)
+        # This marker survives a lost session or a partially committed restore.
+        sql("CREATE SCHEMA eac_restore_pending")
         for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
             with sp.Popen([*cipher(home, label), "-d", str(folder / label)], stdout=sp.PIPE) as proc:
                 sp.run(pg("pg_restore", db, "-1", "--no-owner", "--no-acl"), stdin=proc.stdout, check=True)
