@@ -18,7 +18,7 @@ GRANT SELECT ON public.eac_guard TO eac_runtime;
 GRANT INSERT(actor,action,target,detail) ON public.events TO eac_runtime;
 GRANT USAGE ON SEQUENCE public.events_seq_seq TO eac_runtime;
 GRANT SELECT,UPDATE(data) ON public.control TO eac_runtime;
-GRANT SELECT,INSERT,UPDATE ON public.calls,public.eac_connection TO eac_runtime;
+GRANT SELECT,INSERT,UPDATE ON public.calls,public.eac_connection,public.eac_rotation TO eac_runtime;
 CREATE TABLE IF NOT EXISTS public.eac_legal_hold(
  seq bigint PRIMARY KEY REFERENCES public.events(seq),
  case_ref text NOT NULL CHECK(length(case_ref)>0)

@@ -2,6 +2,8 @@ package pilot
 
 import (
 	"context"
+	"errors"
+	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/iam"
 	"slices"
 	"strconv"
@@ -37,6 +39,23 @@ func canRotate(s State, id string, b AccountBinding) bool {
 	_, pending := s.PendingAccounts[id]
 	return b.AutoRotate && s.Online[id] == b && !s.Blocked[id] && !pending
 }
+
+// Database time and a fresh owner on every acquisition fence a stalled
+// replica. No transaction or connection is held during the network probe.
+func (a *App) claimRotation(ctx context.Context, id string) (string, error) {
+	var owner string
+	err := a.DB.QueryRow(ctx, `INSERT INTO eac_rotation(account,owner,until_at)
+ VALUES($1,gen_random_uuid(),clock_timestamp()+interval '30 seconds')
+ ON CONFLICT(account) DO UPDATE SET owner=excluded.owner,until_at=excluded.until_at
+ WHERE eac_rotation.until_at<=clock_timestamp() RETURNING owner::text`, id).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", conflict
+	}
+	if err != nil {
+		return "", unavailable
+	}
+	return owner, nil
+}
 func (a *App) rotateKV(ctx context.Context, id string, b AccountBinding) error {
 	p := a.rest[b.System].bind(b)
 	if p == nil || !b.AutoRotate || id != accountKey(b.System, b.Name) {
@@ -46,8 +65,25 @@ func (a *App) rotateKV(ctx context.Context, id string, b AccountBinding) error {
 	if !active(ctx) {
 		return conflict
 	}
+	owner, e := a.claimRotation(ctx, id)
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer stop()
+		_, _ = a.DB.Exec(clean, "UPDATE eac_rotation SET until_at=clock_timestamp() WHERE account=$1 AND owner=$2::uuid", id, owner)
+	}()
+	if !active(ctx) {
+		return conflict
+	}
 	var n int
-	var e error
 	if p.backend.Zone == a.Backend.Zone {
 		n, e = a.latest(ctx, p)
 	} else {
@@ -58,6 +94,14 @@ func (a *App) rotateKV(ctx context.Context, id string, b AccountBinding) error {
 		return e
 	}
 	if n == kvNumber(b.Version) {
+		tag, err := a.DB.Exec(ctx, "UPDATE eac_rotation SET until_at=clock_timestamp()+interval '50 seconds' WHERE account=$1 AND owner=$2::uuid AND until_at>clock_timestamp()", id, owner)
+		if err != nil {
+			return unavailable
+		}
+		if tag.RowsAffected() != 1 {
+			return conflict
+		}
+		completed = true
 		return nil
 	}
 	next := b
@@ -78,6 +122,13 @@ func (a *App) rotateKV(ctx context.Context, id string, b AccountBinding) error {
 	if !canRotate(s, id, b) || slices.Contains(s.Retired[id], next.Version) {
 		return conflict
 	}
+	tag, err := tx.Exec(ctx, "UPDATE eac_rotation SET until_at=clock_timestamp()+interval '50 seconds' WHERE account=$1 AND owner=$2::uuid AND until_at>clock_timestamp()", id, owner)
+	if err != nil {
+		return unavailable
+	}
+	if tag.RowsAffected() != 1 {
+		return conflict
+	}
 	if s.Retired == nil {
 		s.Retired = map[string][]string{}
 	}
@@ -90,6 +141,7 @@ func (a *App) rotateKV(ctx context.Context, id string, b AccountBinding) error {
 	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES('gateway','account.autoRotate',$1,$2)", id, M{"previousVersion": b.Version, "accountVersion": next.Version, "version": s.Version}); e != nil || tx.Commit(ctx) != nil {
 		return unavailable
 	}
+	completed = true
 	return nil
 }
 
