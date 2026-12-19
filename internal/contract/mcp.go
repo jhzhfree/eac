@@ -138,3 +138,25 @@ func MCPRecord(data []byte) (object, error) {
 	}
 	return v, nil
 }
+
+// ProjectResponse requires one correlated receipt for an approved write.
+func (p MCPProjection) ProjectResponse(raw any, who, project, id string) ([]object, int64, error) {
+	spec := p.spec()
+	if id != "" {
+		if p.Many {
+			return nil, 0, bad
+		}
+		spec.Method = "POST"
+	}
+	return spec.Project(raw, who, project, id, ScopeFields{Subject: p.Subject, Project: p.Project, RequestID: "requestId", ReceiptID: "receiptId"})
+}
+
+// FederationSchema adds the platform idempotency key outside upstream arguments.
+func (s Shape) FederationSchema(write bool) object {
+	out := s.MCPSchema()
+	if write {
+		out["properties"].(object)["key"] = object{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}
+		out["required"] = append(out["required"].([]string), "key")
+	}
+	return out
+}

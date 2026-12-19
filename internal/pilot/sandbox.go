@@ -85,7 +85,15 @@ func (q simulation) run(r Release, scope contract.ScopeFields, p *contract.MCPPr
 	}
 	var rows []M
 	if p != nil {
-		rows, e = p.ProjectRows(raw, sandboxSubject, sandboxProject)
+		id := ""
+		if r.Operation == "submit" {
+			id = sandboxRequest
+		}
+		var receipt int64
+		rows, receipt, e = p.ProjectResponse(raw, sandboxSubject, sandboxProject, id)
+		if receipt != 0 {
+			out["simulatedReceiptId"] = receipt
+		}
 	} else {
 		var receipt int64
 		rows, receipt, e = r.Contract.Project(raw, sandboxSubject, sandboxProject, sandboxRequest, scope)

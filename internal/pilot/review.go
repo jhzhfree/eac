@@ -26,7 +26,7 @@ func (a *App) review(s State, r Release) M {
 			model = f.Projection
 			output = f.Projection.OutputSchema()
 		}
-		return M{"risk": risk, "method": method, "path": r.Source, "input": r.MCP.MCPSchema(), "output": output, "mapping": model, "zone": s.Systems[r.System].Zone, "connectorRevision": r.Pin, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+		return M{"risk": risk, "method": method, "path": r.Source, "input": r.MCP.FederationSchema(r.Operation == "submit"), "output": output, "mapping": model, "zone": s.Systems[r.System].Zone, "connectorRevision": r.Pin, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
 	}
 	if r.Contract != nil {
 		var fingerprint string

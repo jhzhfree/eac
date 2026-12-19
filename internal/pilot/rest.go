@@ -303,6 +303,9 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 	return rows, receipt, nil
 }
 func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, who, id string, check func(context.Context) bool) (int64, error) {
+	if r.MCP != nil {
+		return 0, denied
+	}
 	if r.Contract != nil {
 		_, n, e := a.routeREST(ctx, s, r, account, who, id, nil, "receipt", check)
 		return n, e
@@ -318,7 +321,7 @@ func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, wh
 }
 func (r Release) accepts(in Input) bool {
 	if r.MCP != nil {
-		return in.Key == "" && r.MCP.MCPArguments(in.args)
+		return (r.Operation == "list" && in.Key == "" || r.Operation == "submit" && valid(in.Key)) && r.MCP.MCPArguments(in.args)
 	}
 	if r.Contract == nil {
 		return in.args == nil && in.check(r.Operation)

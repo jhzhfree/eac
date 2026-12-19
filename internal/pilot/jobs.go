@@ -39,7 +39,7 @@ const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS 
  CREATE INDEX IF NOT EXISTS eac_events_at ON events(at);`
 
 type envelope struct {
-	Arguments                                                                M `json:"arguments,omitempty"`
+	Arguments                                                                M `json:"arguments"`
 	Principal                                                                Identity
 	Input                                                                    Input
 	Release, Grant, Policy, Account, Project, Tool, Owner, Applicant, System string
@@ -114,7 +114,7 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	if e != nil {
 		return Result{}, unavailable
 	}
-	if r.Contract != nil {
+	if r.Contract != nil || r.MCP != nil {
 		out.ReceiptID, out.Receipt = out.Receipt, 0
 	}
 	if saved != hash {
@@ -293,7 +293,7 @@ func (a *App) work(ctx context.Context) {
 	var data []byte
 	if result.Status == "SUCCESS" {
 		var payload any = result.Items
-		if r.Contract != nil {
+		if r.Contract != nil || r.MCP != nil {
 			payload = result.Records
 		}
 		data, e = a.seal("result/"+id, payload)

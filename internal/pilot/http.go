@@ -350,7 +350,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		for alias, f := range a.sources {
 			if f.Projection != nil && privileged && (a.scope(u) == "" || a.scope(u) == f.System) {
-				accounts["mcp/"+alias] = M{"system": f.System, "account": f.Account, "source": alias, "project": f.Project, "write": false}
+				accounts["mcp/"+alias] = M{"system": f.System, "account": f.Account, "source": alias, "project": f.Project, "write": f.Approval, "zone": f.Zone}
 			}
 		}
 		profiles := M{}
@@ -484,7 +484,7 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 		if !skip {
 			item := M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "annotations": M{"readOnlyHint": r.Operation == "list"}}
 			if r.MCP != nil {
-				item["inputSchema"] = r.MCP.MCPSchema()
+				item["inputSchema"] = r.MCP.FederationSchema(r.Operation == "submit")
 				item["outputSchema"] = a.sources[r.Source].Projection.OutputSchema()
 			}
 			if r.Contract != nil {

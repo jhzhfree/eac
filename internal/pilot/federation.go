@@ -10,8 +10,9 @@ import (
 	"github.com/jhzhfree/eac/internal/contract"
 )
 
-// Source allows one stateless MCP read tool per deployment-owned alias.
+// Source allows one stateless MCP tool per deployment-owned alias.
 type Source struct {
+	Approval                                                             bool `json:"approval,omitempty"`
 	Zone                                                                 string
 	System, Project, Path                                                string
 	Projection                                                           *contract.MCPProjection
@@ -29,6 +30,9 @@ func (a *App) RegisterSources(raw string) error {
 	}
 	for alias, f := range sources {
 		if f == nil || !valid(alias, f.Service, f.Tool, f.AuthorizationVersion) || !valid(f.Account) {
+			return invalid
+		}
+		if f.Approval && (a.Backend == nil || !a.Backend.Writes || f.Projection == nil || f.Projection.Many || f.Projection.Subject == "requestId" || f.Projection.Project == "requestId" || f.Projection.Subject == "receiptId" || f.Projection.Project == "receiptId") {
 			return invalid
 		}
 		f.alias = alias
@@ -66,9 +70,9 @@ func (a *App) RegisterSources(raw string) error {
 }
 
 func (f *Source) rpc(ctx context.Context, method string, params M, result any) error {
-	return f.invoke(ctx, method, params, result, "", "")
+	return f.invoke(ctx, method, params, result, "", "", "")
 }
-func (f *Source) invoke(ctx context.Context, method string, params M, result any, who, project string) error {
+func (f *Source) invoke(ctx context.Context, method string, params M, result any, who, project, id string) error {
 	if f.gateway != nil || f.client == nil {
 		return denied
 	}
@@ -84,6 +88,11 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 	if who != "" {
 		req.Header.Set("X-EAC-Subject", who)
 		req.Header.Set("X-EAC-Project", project)
+	}
+	if id != "" {
+		req.GetBody = nil
+		req.Header.Set("Idempotency-Key", id)
+		req.Header.Set("X-EAC-Request-ID", id)
 	}
 	req.Header.Set("Authorization", "Bearer "+f.Token)
 	req.Header.Set("Content-Type", "application/json")
@@ -127,7 +136,7 @@ func (f *Source) discover(ctx context.Context) (M, error) {
 		}
 		meta, _ := v["annotations"].(map[string]any)
 		description, _ := v["description"].(string)
-		if tool != nil || meta["readOnlyHint"] != true || description == "" || len(description) > 240 || f.Projection == nil && digest(v["inputSchema"]) != digest(schema("list")) {
+		if tool != nil || !f.permittedTool(meta) || description == "" || len(description) > 240 || f.Projection == nil && digest(v["inputSchema"]) != digest(schema("list")) {
 			return nil, denied
 		}
 		// A deployment counter advances on unrelated grants. Pin the tool revision itself.
@@ -159,7 +168,8 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 			return nil, denied
 		}
 		obs["mcp"] = shape
-		obs["inputSchema"] = shape.MCPSchema()
+		obs["operation"] = f.operation()
+		obs["inputSchema"] = shape.FederationSchema(f.Approval)
 		obs["outputSchema"] = f.Projection.OutputSchema()
 		obs["zone"] = f.Zone
 		obs["path"] = f.Path
@@ -168,7 +178,23 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 	}
 	return obs, nil
 }
+func (f *Source) operation() string {
+	if f.Approval {
+		return "submit"
+	}
+	return "list"
+}
+
+func (f *Source) permittedTool(meta M) bool {
+	if f.Approval {
+		return meta["readOnlyHint"] == false && meta["idempotentHint"] == true
+	}
+	return meta["readOnlyHint"] == true
+}
 func (f *Source) binding() string {
+	if f.Approval {
+		return digest([]any{"mcp-r2", f.routeHash(), digest(f.Token)})
+	}
 	if f.Projection != nil {
 		return digest([]any{"mcp-v1", f.Origin, f.Path, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token), f.System, f.Project, f.Projection})
 	}
@@ -178,7 +204,7 @@ func (f *Source) binding() string {
 func (a *App) revision(m Manifest, x System) string {
 	if m.MCP != nil {
 		f := a.sources[m.Source]
-		if f == nil || f.Projection == nil || f.System != m.System || x.Environment != a.Backend.Environment || m.Operation != "list" || m.Contract != nil || m.Remote != "" || len(m.Pin) != 64 {
+		if f == nil || f.Projection == nil || f.System != m.System || x.Environment != a.Backend.Environment || m.Operation != f.operation() || f.Approval && !a.Backend.Writes || m.Contract != nil || m.Remote != "" || len(m.Pin) != 64 {
 			return ""
 		}
 		if f.gateway != nil {
@@ -291,20 +317,25 @@ func (a *App) verifySource(ctx context.Context, r Release) error {
 	return e
 }
 
-func (f *Source) readRecords(ctx context.Context, who string, args M) ([]M, error) {
+func (f *Source) callRecords(ctx context.Context, who, id string, args M) ([]M, int64, error) {
+	if !f.Approval {
+		id = ""
+	} else if !valid(id) {
+		return nil, 0, denied
+	}
 	var res struct {
 		IsError    bool
 		Structured json.RawMessage `json:"structuredContent"`
 		Content    []struct{ Type, Text string }
 	}
-	if e := f.invoke(ctx, "tools/call", M{"name": f.Tool, "arguments": args}, &res, who, f.Project); e != nil {
-		return nil, e
+	if e := f.invoke(ctx, "tools/call", M{"name": f.Tool, "arguments": args}, &res, who, f.Project, id); e != nil {
+		return nil, 0, e
 	}
 	if res.IsError {
 		if len(res.Content) == 1 && (res.Content[0].Text == "ACCESS_DENIED" || res.Content[0].Text == "INVALID_CREDENTIAL") {
-			return nil, denied
+			return nil, 0, denied
 		}
-		return nil, downstream
+		return nil, 0, downstream
 	}
 	raw := res.Structured
 	if len(raw) == 0 && len(res.Content) == 1 && res.Content[0].Type == "text" {
@@ -312,11 +343,11 @@ func (f *Source) readRecords(ctx context.Context, who string, args M) ([]M, erro
 	}
 	obj, e := contract.MCPRecord(raw)
 	if e != nil {
-		return nil, downstream
+		return nil, 0, downstream
 	}
-	rows, e := f.Projection.ProjectRows(obj, who, f.Project)
+	rows, receipt, e := f.Projection.ProjectResponse(obj, who, f.Project, id)
 	if e != nil {
-		return nil, denied
+		return nil, 0, denied
 	}
-	return rows, nil
+	return rows, receipt, nil
 }

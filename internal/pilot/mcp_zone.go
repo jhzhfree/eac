@@ -11,10 +11,11 @@ import (
 )
 
 type federationTask struct {
-	Alias, Route string
-	System       System
-	Manifest     Manifest
-	Arguments    M
+	ApprovalFence int64
+	Alias, Route  string
+	System        System
+	Manifest      Manifest
+	Arguments     M
 }
 
 // The shared fingerprint excludes the bearer. The worker profile additionally
@@ -75,24 +76,24 @@ func (f *Source) inspectRemote(ctx context.Context) (M, error) {
 	return tool, nil
 }
 
-func (f *Source) routeRecords(ctx context.Context, x System, r Release, who, id string, args M, check func(context.Context) bool) ([]M, error) {
+func (f *Source) routeRecords(ctx context.Context, x System, r Release, who, id string, args M, fence int64, check func(context.Context) bool) ([]M, int64, error) {
 	if !check(ctx) {
-		return nil, unavailable
+		return nil, 0, unavailable
 	}
 	if f.gateway == nil {
-		return f.readRecords(ctx, who, args)
+		return f.callRecords(ctx, who, id, args)
 	}
-	res, err := f.remote(ctx, federationTask{System: x, Manifest: r.Manifest, Arguments: args}, id, who, r.ID, "mcp.invoke", check)
+	res, err := f.remote(ctx, federationTask{ApprovalFence: fence, System: x, Manifest: r.Manifest, Arguments: args}, id, who, r.ID, "mcp.invoke", check)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if res.MCP != nil || res.ReceiptID != 0 || !f.Projection.ValidRecords(res.Records) {
-		return nil, downstream
+	if res.MCP != nil || (!f.Approval && res.ReceiptID != 0 || f.Approval && (res.ReceiptID <= 0 || res.ReceiptID > 9007199254740991)) || !f.Projection.ValidRecords(res.Records) {
+		return nil, 0, downstream
 	}
 	if res.Records == nil {
 		res.Records = []M{}
 	}
-	return res.Records, nil
+	return res.Records, res.ReceiptID, nil
 }
 
 func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) {
@@ -122,7 +123,7 @@ func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) 
 		return zone.Result{MCP: raw}, nil
 	}
 	x, m := j.System, j.Manifest
-	if x.Zone != t.Zone || x.Environment != t.Environment || x.Code != f.System || m.System != x.Code || m.Source != j.Alias || m.Contract != nil || m.MCP == nil || m.Operation != "list" || !valid(t.ID, t.Who) || digest([]any{m, x, j.Route, t.Binding}) != t.Revision || !m.MCP.MCPArguments(j.Arguments) {
+	if x.Zone != t.Zone || x.Environment != t.Environment || x.Code != f.System || m.System != x.Code || m.Source != j.Alias || m.Contract != nil || m.MCP == nil || m.Operation != f.operation() || f.Approval != (j.ApprovalFence > 0) || f.Approval && !a.Backend.Writes || !valid(t.ID, t.Who) || digest([]any{m, x, j.Route, t.Binding}) != t.Revision || !m.MCP.MCPArguments(j.Arguments) {
 		return zone.Result{}, denied
 	}
 	obs, err := f.inspect(ctx)
@@ -132,9 +133,9 @@ func (a *App) executeMCP(ctx context.Context, t zone.Task) (zone.Result, error) 
 	if err != nil {
 		return zone.Result{}, err
 	}
-	rows, err := f.readRecords(ctx, t.Who, j.Arguments)
+	rows, receipt, err := f.callRecords(ctx, t.Who, t.ID, j.Arguments)
 	if err == denied {
 		return zone.Result{Isolated: true}, nil
 	}
-	return zone.Result{Records: rows}, err
+	return zone.Result{Records: rows, ReceiptID: receipt}, err
 }

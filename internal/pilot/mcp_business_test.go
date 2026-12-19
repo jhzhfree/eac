@@ -15,10 +15,14 @@ import (
 )
 
 func TestBusinessMCP(t *testing.T) {
-	t.Run("local", func(t *testing.T) { businessMCP(t, false) })
-	t.Run("worker", func(t *testing.T) { businessMCP(t, true) })
+	t.Run("local", func(t *testing.T) { businessMCP(t, false, false) })
+	t.Run("worker", func(t *testing.T) { businessMCP(t, true, false) })
 }
-func businessMCP(t *testing.T, remote bool) {
+func TestFederationApproval(t *testing.T) {
+	t.Run("local", func(t *testing.T) { businessMCP(t, false, true) })
+	t.Run("worker", func(t *testing.T) { businessMCP(t, true, true) })
+}
+func businessMCP(t *testing.T, remote, approval bool) {
 	db := isolatedDB(t)
 	ctx := t.Context()
 	cache := os.Getenv("EAC_TEST_REDIS")
@@ -50,7 +54,7 @@ func businessMCP(t *testing.T, remote bool) {
 		switch msg.Method {
 		case "tools/list":
 			schema := M{"type": "object", "properties": M{"code": M{"type": "string"}}, "required": []string{"code"}, "additionalProperties": false}
-			result["tools"] = []M{{"name": "lookup", "description": "Find stock", "inputSchema": schema, "annotations": M{"readOnlyHint": !drift.Load()}}}
+			result["tools"] = []M{{"name": "lookup", "description": "Find stock", "inputSchema": schema, "annotations": M{"readOnlyHint": !approval != drift.Load(), "idempotentHint": approval}}}
 		case "tools/call":
 			if r.Header.Get("X-EAC-Subject") != "agent" || r.Header.Get("X-EAC-Project") != "ops" || msg.Params.Name != "lookup" || len(msg.Params.Arguments) != 1 {
 				t.Error("scope")
@@ -61,6 +65,18 @@ func businessMCP(t *testing.T, remote bool) {
 				item["site"] = "other"
 			}
 			data := M{"assets": []M{item}}
+			if approval {
+				id := r.Header.Get("Idempotency-Key")
+				if !valid(id) || id != r.Header.Get("X-EAC-Request-ID") {
+					t.Error("correlation")
+				}
+				if msg.Params.Arguments["code"] == "lost" {
+					w.WriteHeader(503)
+					return
+				}
+				item["requestId"], item["receiptId"] = id, 71
+				data["assets"] = item
+			}
 			if msg.Params.Arguments["code"] == "text" {
 				raw, _ := json.Marshal(data)
 				result["content"] = []M{{"type": "text", "text": string(raw)}}
@@ -70,10 +86,17 @@ func businessMCP(t *testing.T, remote bool) {
 		default:
 			t.Error("unexpected method")
 		}
-		write(w, 200, M{"jsonrpc": "2.0", "id": 1, "result": result})
+		reply := M{"jsonrpc": "2.0", "id": 1, "result": result}
+		if approval && msg.Method == "tools/call" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			b, _ := json.Marshal(reply)
+			w.Write([]byte("data: " + string(b) + "\n\n"))
+			return
+		}
+		write(w, 200, reply)
 	}))
 	defer upstream.Close()
-	a := App{DB: db, Cache: redis.NewClient(&redis.Options{Addr: cache}), Backend: &Backend{Zone: "local", Environment: "test"}}
+	a := App{StorageKey: iam.ID(), DB: db, Cache: redis.NewClient(&redis.Options{Addr: cache}), Backend: &Backend{Zone: "local", Environment: "test"}}
 	defer a.Cache.Close()
 	raw, err := os.ReadFile("../../examples/assets/federation.json")
 	if err != nil || a.RegisterSources(string(raw)) == nil {
@@ -82,6 +105,14 @@ func businessMCP(t *testing.T, remote bool) {
 	config := strings.Replace(string(raw), `"stock": {`, `"stock":{"token":"`+secret+`",`, 1)
 	if a.RegisterSources(strings.Replace(config, "/mcp", "/mcp/../other", 1)) == nil {
 		t.Fatal("unsafe path")
+	}
+	if approval {
+		config = strings.Replace(config, `"many": true`, `"many": false`, 1)
+		config = strings.Replace(config, `"stock":{`, `"stock":{"approval":true,`, 1)
+		if a.RegisterSources(config) == nil {
+			t.Fatal("disabled writes")
+		}
+		a.Backend.Writes = true
 	}
 	if a.RegisterSources(config) != nil {
 		t.Fatal("config")
@@ -93,7 +124,7 @@ func businessMCP(t *testing.T, remote bool) {
 	if remote {
 		region = "branch"
 		f.Zone = region
-		worker := &App{Backend: &Backend{Zone: region, Environment: "test"}, sources: a.sources}
+		worker := &App{Backend: &Backend{Zone: region, Environment: "test", Writes: approval}, sources: a.sources}
 		public := *f
 		public.Token, public.client, public.gateway = "", nil, &a
 		a.sources = map[string]*Source{"stock": &public}
@@ -110,6 +141,13 @@ func businessMCP(t *testing.T, remote bool) {
 	}
 	d := Device{Credential: iam.Credential{PublicKey: "enrolled"}}
 	key := d.Credential.Rotate(time.Now())
+	if approval {
+		d.RequireProof = true
+		d.Owner = "owner"
+		pol := Policy{Environment: "test", MaxRisk: "R2"}
+		s.PolicyID = digest(pol)
+		s.Policies = map[string]PolicyVersion{s.PolicyID: {Rule: pol, Approved: true}}
+	}
 	s.Devices["agent"] = d
 	s.Systems["assets"] = System{Code: "assets", Zone: region, Environment: "test"}
 	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
@@ -133,9 +171,29 @@ func businessMCP(t *testing.T, remote bool) {
 	}
 
 	m := Manifest{Operation: "list", System: "assets", Tool: "lookup", Service: "inventory", Source: "stock", Description: "Inventory", Pin: obs["pin"].(string)}
+	if approval {
+		if _, err := a.change(ctx, Actor{"author", "author"}, Command{Action: "candidate", Manifest: m, Reason: "downgrade"}); err == nil {
+			t.Fatal("approval downgrade")
+		}
+		m.Operation = "submit"
+	}
 	rev := run("author", Command{Action: "candidate", Manifest: m})
 	before := requests.Load()
-	body, _ := json.Marshal(M{"Profile": "sandbox", "Revision": rev, "Input": M{"code": "A"}, "Response": M{"assets": []M{{"owner": "test-instance", "site": "sandbox", "name": "fan", "available": 1, "private": "hidden"}}}})
+	in := M{"code": "A"}
+	item := M{"owner": "test-instance", "site": "sandbox", "name": "fan", "available": 1, "private": "hidden"}
+	response := M{"assets": []M{item}}
+	if approval {
+		in["key"] = "test"
+		item["requestId"], item["receiptId"] = "sandbox-request", 44
+		response["assets"] = item
+	}
+	body, _ := json.Marshal(M{"Profile": "sandbox", "Revision": rev, "Input": in, "Response": response})
+	if approval {
+		bad := strings.Replace(string(body), "sandbox-request", "wrong", 1)
+		if _, err := a.simulate(ctx, Actor{"author", "author"}, []byte(bad)); err == nil {
+			t.Fatal("uncorrelated receipt")
+		}
+	}
 	mock, e := a.simulate(ctx, Actor{"author", "author"}, body)
 	payload, _ := json.Marshal(mock)
 	if e != nil || mock["responseChecked"] != true || requests.Load() != before || strings.Contains(string(payload), "hidden") || !strings.Contains(string(payload), "fan") {
@@ -145,6 +203,10 @@ func businessMCP(t *testing.T, remote bool) {
 	run("operator", Command{Action: "activate", ID: rev})
 	grant := run("author", Command{Action: "subscribe", Grant: Grant{Release: rev, Instance: "agent", Account: "warehouse", Action: "both", Expires: time.Now().Unix() + 120}})
 	run("reviewer", Command{Action: "grant", ID: grant})
+	if approval {
+		testMCPDecisions(t, &a, d, grant, &calls)
+		return
+	}
 	handler := a.Handler(t.TempDir())
 	call := func(path, body string, want int) string {
 		t.Helper()
@@ -198,5 +260,75 @@ func businessMCP(t *testing.T, remote bool) {
 	drift.Store(true)
 	if _, err = f.inspect(ctx); err != denied {
 		t.Fatal("write drift")
+	}
+}
+
+func testMCPDecisions(t *testing.T, a *App, d Device, grant string, calls *atomic.Int32) {
+	ctx := t.Context()
+	p := Identity{ID: "agent", Until: time.Now().Unix() + 120, Stamp: digest(d)}
+	const tool = "inventory/lookup"
+	s, err := a.state(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, _ := json.Marshal(a.catalog(s, p, "inventory", nil))
+	if !strings.Contains(string(schema), `"key"`) || !strings.Contains(string(schema), `"readOnlyHint":false`) {
+		t.Fatal("R2 schema")
+	}
+	if _, err := a.call(ctx, p, tool, Input{args: M{"code": "A"}}); err == nil {
+		t.Fatal("missing key")
+	}
+	for _, tc := range []struct {
+		code, status string
+		count        int32
+	}{{"reject", "REJECTED", 0}, {"ok", "SUCCESS", 1}, {"lost", "UNKNOWN", 2}, {"revoke", "DENIED", 2}} {
+		in := Input{Key: tc.code, args: M{"code": tc.code}}
+		before := calls.Load()
+		out, err := a.call(ctx, p, tool, in)
+		if err != nil || out.Status != "PENDING_APPROVAL" || calls.Load() != before {
+			t.Fatal("pending", out, err)
+		}
+		jobs, err := a.jobs(ctx, Actor{"review", "reviewer"})
+		if err != nil || len(jobs) == 0 || jobs[0]["arguments"].(M)["code"] != tc.code {
+			t.Fatal("approval view", err)
+		}
+		cmd := decision{out.ID, jobs[0]["digest"].(string), "approve", "reviewed"}
+		if a.decide(ctx, Actor{"owner", "reviewer"}, cmd) != denied {
+			t.Fatal("self approval")
+		}
+		if tc.code == "reject" {
+			cmd.Action = "reject"
+		}
+		if err := a.decide(ctx, Actor{"review", "reviewer"}, cmd); err != nil {
+			t.Fatal(err)
+		}
+		if tc.code == "revoke" {
+			s, e := a.state(ctx)
+			if e != nil {
+				t.Fatal(e)
+			}
+			delete(s.Grants, grant)
+			if _, err := a.DB.Exec(ctx, "UPDATE control SET data=$1", s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := a.DB.Exec(ctx, "UPDATE calls SET due=now() WHERE id=$1", out.ID); err != nil {
+			t.Fatal(err)
+		}
+		a.work(ctx)
+		var status string
+		if err := a.DB.QueryRow(ctx, "SELECT status FROM calls WHERE id=$1", out.ID).Scan(&status); err != nil || status != tc.status || calls.Load() != tc.count {
+			t.Fatal(tc, status, calls.Load(), err)
+		}
+		if status == "SUCCESS" || status == "UNKNOWN" {
+			dup, err := a.call(ctx, p, tool, in)
+			if err != nil || dup.ID != out.ID || dup.Status != status || calls.Load() != tc.count {
+				t.Fatal("replay", dup, err)
+			}
+			result, err := a.status(ctx, p, out.ID)
+			if err != nil || result.Status != status || status == "SUCCESS" && (result.ReceiptID != 71 || result.Ref == "") {
+				t.Fatal("receipt", result, err)
+			}
+		}
 	}
 }

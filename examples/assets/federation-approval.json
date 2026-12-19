@@ -1,0 +1,25 @@
+{
+  "adjust": {
+    "zone": "branch",
+    "approval": true,
+    "origin": "https://inventory.example",
+    "network": "10.42.0.0/16",
+    "path": "/mcp",
+    "service": "inventory",
+    "tool": "adjust",
+    "system": "assets",
+    "account": "stockWriter",
+    "project": "ops",
+    "authorizationVersion": "v1",
+    "projection": {
+      "root": "asset",
+      "many": false,
+      "subject": "owner",
+      "project": "site",
+      "outputs": {
+        "label": {"type": "string", "path": "name"},
+        "units": {"type": "integer", "path": "available"}
+      }
+    }
+  }
+}

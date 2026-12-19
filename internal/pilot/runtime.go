@@ -85,7 +85,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		return Result{}, mismatch
 	}
 	if out.ID != id {
-		if r.Contract != nil {
+		if r.Contract != nil || r.MCP != nil {
 			out.ReceiptID, out.Receipt = out.Receipt, 0
 		}
 		return out, nil
@@ -209,8 +209,20 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 			return denied
 		}
 		if r.MCP != nil {
-			rows, err := f.routeRecords(ctx, s.Systems[r.System], r, who, out.ID, in.args, check)
+			if f.Approval && (fence == 0 || r.Operation != "submit" || !a.Backend.Writes) {
+				return denied
+			}
+			rows, receipt, err := f.routeRecords(ctx, s.Systems[r.System], r, who, out.ID, in.args, fence, check)
 			track(err)
+			// Never requeue a write once the upstream may have accepted the request.
+			if err != nil && f.Approval {
+				out.Status = "UNKNOWN"
+				if err == denied {
+					return a.quarantine(ctx, r)
+				}
+				return nil
+			}
+			out.ReceiptID = receipt
 			if err == denied {
 				return a.quarantine(ctx, r)
 			}
@@ -245,7 +257,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if !ok || r.ID != rev || !p.valid(s) || old.Delegate != p.Delegate || old.Account != g.Account || !a.current(&s, r) {
 		return Result{}, denied
 	}
-	if x.Status == "UNKNOWN" && r.Operation != "list" {
+	if x.Status == "UNKNOWN" && r.MCP == nil && r.Operation != "list" {
 		if e := a.quota(ctx, p.ID, key); e != nil {
 			return Result{}, e
 		}
@@ -264,7 +276,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 			}
 		}
 	}
-	if r.Contract != nil {
+	if r.Contract != nil || r.MCP != nil {
 		x.ReceiptID, x.Receipt = x.Receipt, 0
 	}
 	var has bool

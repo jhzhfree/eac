@@ -512,6 +512,7 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 		if rel.MCP != nil {
 			ok = a.current(s, rel)
+			account.Write = ok && a.sources[rel.Source].Approval
 		}
 		if rel.Source != "" && (a.sources[rel.Source] == nil || x.Account != a.sources[rel.Source].Account) {
 			return nil, denied
