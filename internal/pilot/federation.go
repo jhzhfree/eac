@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
+	"time"
 
 	"github.com/jhzhfree/eac/internal/contract"
 )
@@ -80,7 +80,7 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 	if resp.StatusCode != 200 {
 		return downstream
 	}
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	raw, e := rpcResponse(resp)
 	var x struct {
 		ID      int
 		JSONRPC string
@@ -94,18 +94,14 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 }
 
 func (f *Source) inspect(ctx context.Context) (M, error) {
-	var list struct {
-		Tools      []M
-		NextCursor string
-	}
-	if e := f.rpc(ctx, "tools/list", M{}, &list); e != nil {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	tools, e := f.listTools(ctx)
+	if e != nil {
 		return nil, e
 	}
-	if list.NextCursor != "" {
-		return nil, denied
-	}
 	var tool M
-	for _, v := range list.Tools {
+	for _, v := range tools {
 		if v["name"] != f.Tool {
 			continue
 		}
