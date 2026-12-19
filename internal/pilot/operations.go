@@ -47,6 +47,10 @@ func (a *App) auditPage(r *http.Request, u Actor) (json.RawMessage, error) {
 func (a *App) alerts(ctx context.Context) (json.RawMessage, error) {
 	var raw json.RawMessage
 	e := a.DB.QueryRow(ctx, `SELECT jsonb_build_object(
+ 'leaseStale',(SELECT count(*) FROM eac_lease_health WHERE checked<now()-interval '60 seconds'),
+ 'leaseFailures',(SELECT count(*) FROM eac_lease_health WHERE failures>=3),
+ 'leaseOverdue',(SELECT count(*) FROM eac_lease WHERE due<now()-interval '30 seconds'),
+ 'leaseRetries',(SELECT count(*) FROM eac_lease WHERE attempts>=3),
  'unknown',(SELECT count(*) FROM calls WHERE status='UNKNOWN'),
  'backlog',(SELECT count(*) FROM calls WHERE status IN ('QUEUED','LEASED') AND started<now()-interval '30 seconds'),
  'pending',(SELECT count(*) FROM calls WHERE status='PENDING_APPROVAL'),

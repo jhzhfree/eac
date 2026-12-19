@@ -13,7 +13,7 @@ import (
 	"github.com/jhzhfree/eac/internal/iam"
 )
 
-const leaseSchema = `CREATE TABLE IF NOT EXISTS eac_lease(
+const leaseSchema = healthSchema + `CREATE TABLE IF NOT EXISTS eac_lease(
  scope text NOT NULL, ref text NOT NULL, payload bytea NOT NULL, owner text NOT NULL,
  due timestamptz NOT NULL, created timestamptz NOT NULL DEFAULT clock_timestamp(),
  attempts integer NOT NULL DEFAULT 0, PRIMARY KEY(scope,ref));
@@ -67,7 +67,7 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 		return noop, invalid
 	}
 	var ready bool
-	if db.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off' AND has_table_privilege('eac_lease','SELECT') AND has_table_privilege('eac_lease','INSERT') AND has_table_privilege('eac_lease','UPDATE') AND has_table_privilege('eac_lease','DELETE')`).Scan(&ready) != nil || !ready {
+	if db.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off' AND has_table_privilege('eac_lease','SELECT') AND has_table_privilege('eac_lease','INSERT') AND has_table_privilege('eac_lease','UPDATE') AND has_table_privilege('eac_lease','DELETE') AND has_table_privilege('eac_lease_health','INSERT') AND has_table_privilege('eac_lease_health','UPDATE') AND has_table_privilege('eac_lease_health','SELECT')`).Scan(&ready) != nil || !ready {
 		closeDB()
 		return noop, unavailable
 	}
@@ -121,7 +121,7 @@ func (q *dbQueue) finish(ctx context.Context, ref, owner string, confirmed bool)
 	return nil
 }
 
-func (b *baoClient) drainDB(ctx context.Context) {
+func (b *baoClient) drainDB(ctx context.Context) (failed bool) {
 	q := b.database
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -138,17 +138,19 @@ func (b *baoClient) drainDB(ctx context.Context) {
 		}
 		if e != nil {
 			log.Print("credential.claim.failed")
-			return
+			return true
 		}
 		ok := q.codec.open(q.scope+ref, blob, &id) == nil && digest(id) == ref && b.revoke(ctx, id)
 		if q.finish(ctx, ref, owner, ok) != nil {
 			log.Print("credential.ack.failed")
-			return
+			return true
 		}
 		if !ok {
+			failed = true
 			log.Print("credential.revoke.pending")
 		}
 	}
+	return failed
 }
 
 func (q *dbQueue) compensate(ctx context.Context, prefix string, keys []string) (int, error) {

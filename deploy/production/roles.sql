@@ -17,6 +17,7 @@ GRANT SELECT ON public.events TO eac_archive,eac_runtime;
 GRANT SELECT ON public.eac_guard TO eac_runtime;
 GRANT INSERT(actor,action,target,detail) ON public.events TO eac_runtime;
 GRANT USAGE ON SEQUENCE public.events_seq_seq TO eac_runtime;
+GRANT SELECT,INSERT,UPDATE ON public.eac_lease_health TO eac_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.eac_lease TO eac_runtime;
 GRANT SELECT,INSERT ON public.eac_notice,public.eac_notice_read TO eac_runtime;
 GRANT SELECT,UPDATE(data) ON public.control TO eac_runtime;

@@ -1,9 +1,11 @@
 package pilot
 
 import (
+	"encoding/json"
 	"github.com/jhzhfree/eac/internal/iam"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -43,6 +45,23 @@ func TestDBLease(t *testing.T) {
 		t.Fatal(e)
 	}
 	q := a.bao.database
+	for range 3 {
+		a.recordLeaseCycle(ctx, leaseCycle{failed: true, added: 1})
+	}
+	check := func(want int) {
+		raw, e := a.alerts(ctx)
+		var alerts map[string]int
+		if e != nil || json.Unmarshal(raw, &alerts) != nil || alerts["leaseFailures"] != want {
+			t.Fatal("alert", e, string(raw))
+		}
+	}
+	check(1)
+	raw, e := a.leaseHealth(ctx)
+	if e != nil || !strings.Contains(string(raw), `"compensated": 3`) || strings.Contains(string(raw), id) {
+		t.Fatal("metrics", e, string(raw))
+	}
+	a.recordLeaseCycle(ctx, leaseCycle{})
+	check(0)
 	p := a.rest["assets"].bind(AccountBinding{System: "assets", Name: "service", Auth: "bearer", Project: "ops", Version: "lease:reader"})
 	m, e := a.resolve(ctx, p)
 	if e != nil {

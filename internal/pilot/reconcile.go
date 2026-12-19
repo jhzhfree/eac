@@ -46,7 +46,7 @@ func (g *leaseGroup) lock(ctx context.Context, exclusive bool) (*os.File, error)
 
 // Only explicitly dedicated roles are eligible. LIST results are opaque
 // suffixes, never URLs. A failed inventory is not evidence of revocation.
-func (b *baoClient) reconcile(ctx context.Context) {
+func (b *baoClient) reconcile(ctx context.Context) (cycle leaseCycle) {
 	for _, role := range b.cfg.Reconcile {
 		if ctx.Err() != nil {
 			return
@@ -58,17 +58,21 @@ func (b *baoClient) reconcile(ctx context.Context) {
 			continue
 		}
 		if err != nil || result.Data.Keys == nil || len(result.Data.Keys) > 8192 {
+			cycle.failed = true
 			log.Print("credential.inventory.unavailable")
 			continue
 		}
 		n, err := b.compensate(ctx, prefix, result.Data.Keys)
 		if err != nil {
+			cycle.failed = true
 			log.Print("credential.inventory.incomplete")
 		}
+		cycle.added += n
 		if n > 0 {
 			log.Printf("credential.compensation.queued count=%d", n)
 		}
 	}
+	return cycle
 }
 
 func (b *baoClient) compensate(ctx context.Context, prefix string, keys []string) (int, error) {

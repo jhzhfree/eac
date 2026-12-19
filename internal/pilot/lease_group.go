@@ -84,18 +84,25 @@ func (g *leaseGroup) members() ([]string, error) {
 
 func (a *App) sweepLeases(ctx context.Context) {
 	b := a.bao
+	var cycle leaseCycle
+	defer func() { a.recordLeaseCycle(ctx, cycle) }()
 	if b.database != nil {
-		b.drainDB(ctx)
-		b.reconcile(ctx)
+		failed := b.drainDB(ctx)
+		cycle = b.reconcile(ctx)
+		cycle.failed = cycle.failed || failed
 		return
 	}
 	b.retry(ctx)
+	b.mu.Lock()
+	cycle.failed = len(b.pending) > 0
+	b.mu.Unlock()
 	g := b.group
 	if g == nil || ctx.Err() != nil {
 		return
 	}
 	names, e := g.members()
 	if e != nil {
+		cycle.failed = true
 		log.Print("credential.takeover.invalidGroup")
 		return
 	}
@@ -107,11 +114,14 @@ func (a *App) sweepLeases(ctx context.Context) {
 			continue
 		}
 		if e := a.drainReplica(ctx, filepath.Join(g.root, name)); e != nil && e != queueBusy {
+			cycle.failed = true
 			log.Print("credential.takeover.failed")
 		}
 	}
 	if len(b.cfg.Reconcile) > 0 {
-		b.reconcile(ctx)
+		result := b.reconcile(ctx)
+		cycle.failed = cycle.failed || result.failed
+		cycle.added = result.added
 	}
 }
 
@@ -141,5 +151,8 @@ func (a *App) drainReplica(ctx context.Context, dir string) error {
 	defer cancel()
 	peer.bao.retry(bounded)
 	log.Printf("credential.takeover recovered=%d remaining=%d", n-len(peer.bao.pending), len(peer.bao.pending))
+	if len(peer.bao.pending) > 0 {
+		return unavailable
+	}
 	return nil
 }

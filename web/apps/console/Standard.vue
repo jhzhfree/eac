@@ -117,6 +117,10 @@ async function selectFile(event: Event) {
 const file = ref<File>(),
   query = ref("");
 const alertLabels: Record<string, string> = {
+  leaseStale: "租约巡检超时",
+  leaseFailures: "租约连续失败",
+  leaseOverdue: "租约撤销积压",
+  leaseRetries: "租约重复失败",
   pending: "待审核",
   identityFailures: "身份异常",
   identityOutages: "身份服务中断",
