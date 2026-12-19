@@ -1,0 +1,6 @@
+services:
+  eac:
+    environment:
+      EAC_BAO: ${EAC_BAO:?set OpenBao configuration}
+    volumes:
+      - ${EAC_BAO_DIR:?set token directory}:/run/eac/bao:ro

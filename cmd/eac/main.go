@@ -75,6 +75,9 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	if raw := os.Getenv("EAC_BAO"); raw != "" && a.RegisterBao(raw) != nil {
+		log.Fatal("invalid OpenBao configuration")
+	}
 	if raw := os.Getenv("MCP_SOURCES"); raw != "" && a.RegisterSources(raw) != nil {
 		log.Fatal("invalid MCP sources")
 	}
@@ -150,7 +153,13 @@ func main() {
 	defer stop()
 	ctxWorker, cancelWorker := context.WithCancel(context.Background())
 	exited := make(chan struct{})
-	go func() { defer close(exited); a.RunJobs(ctxWorker) }()
+	go func() {
+		defer close(exited)
+		finished := make(chan struct{})
+		go func() { defer close(finished); a.RunLeaseCleanup(ctxWorker) }()
+		a.RunJobs(ctxWorker)
+		<-finished
+	}()
 	public := ticket.Server(a.Handler("/web"))
 	failure := make(chan error, 2)
 	if worker != nil {

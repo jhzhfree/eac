@@ -23,9 +23,10 @@ type Backend struct {
 func (b *Backend) Fingerprint() string {
 	return digest([]any{"tickets-v1", b.Endpoint, b.Zone, b.Network, b.Environment, b.Writes})
 }
-func (b *Backend) Init() error {
+func (b *Backend) Init() error { return b.initClient(false) }
+func (b *Backend) initClient(bao bool) error {
 	u, e := url.Parse(b.Endpoint)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" && u.Port() != "443" && u.Port() != "8080" || u.Scheme != "https" && !(b.Endpoint == "http://tickets:8080" && b.Environment == "test") {
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" && u.Port() != "443" && u.Port() != "8080" && !(bao && u.Port() == "8200") || u.Scheme != "https" && !(b.Endpoint == "http://tickets:8080" && b.Environment == "test") {
 		return invalid
 	}
 	_, network, e := net.ParseCIDR(b.Network)

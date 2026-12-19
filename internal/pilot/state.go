@@ -73,6 +73,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	bao                                             *baoClient
 	CredentialDir                                   string
 	rest                                            map[string]*restProfile
 	snapshot                                        atomic.Pointer[snapshot]

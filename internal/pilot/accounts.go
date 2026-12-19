@@ -34,7 +34,7 @@ type accountRequest struct {
 var keyVersion = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func (b AccountBinding) valid() bool {
-	return valid(b.System, b.Name, b.Project) && keyVersion.MatchString(b.Version) && (b.Auth == "bearer" || b.Auth == "apiKey")
+	return valid(b.System, b.Name, b.Project) && (keyVersion.MatchString(b.Version) || baoVersion.MatchString(b.Version) || dynamicVersion.MatchString(b.Version)) && (b.Auth == "bearer" || b.Auth == "apiKey")
 }
 func (p *restProfile) bind(b AccountBinding) *restProfile {
 	if p == nil || !b.valid() || b.Write && !p.backend.Writes {
@@ -77,7 +77,7 @@ func (a *App) members(s State, sys string) map[string]*restProfile {
 
 // Resolve only on the executing host. Never cache an open file or fall back
 // to a static credential after an online version has been activated.
-func (a *App) resolve(p *restProfile) (*restProfile, error) {
+func (a *App) resolve(ctx context.Context, p *restProfile) (*restProfile, error) {
 	if p == nil || p.backend.Zone != a.Backend.Zone {
 		return nil, denied
 	}
@@ -85,7 +85,20 @@ func (a *App) resolve(p *restProfile) (*restProfile, error) {
 	if b == nil {
 		return p, nil
 	}
-	if a.CredentialDir == "" || !b.valid() {
+	if !b.valid() {
+		return nil, denied
+	}
+	if !keyVersion.MatchString(b.Version) {
+		if a.bao == nil {
+			return nil, denied
+		}
+		if dynamicVersion.MatchString(b.Version) {
+			return a.bao.issue(ctx, p)
+		}
+		member, _, err := a.bao.kv(ctx, p, false)
+		return member, err
+	}
+	if a.CredentialDir == "" {
 		return nil, denied
 	}
 	root, e := os.OpenRoot(a.CredentialDir)
@@ -103,16 +116,11 @@ func (a *App) resolve(p *restProfile) (*restProfile, error) {
 		return nil, denied
 	}
 	raw, e := io.ReadAll(io.LimitReader(f, 8193))
-	var file struct {
-		System, Name, Project, Auth, Environment, Zone, Endpoint, Secret string
-		Write                                                            bool
-	}
-	if e != nil || len(raw) > 8192 || iam.Hash(string(raw)) != b.Version || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &file) != nil || !validSecret(file.Secret) || file.System != b.System || file.Name != p.Account || file.Auth != p.Auth || file.Project != p.Project || file.Write != b.Write || file.Zone != p.backend.Zone || file.Environment != p.backend.Environment || file.Endpoint != p.Endpoint {
+	var file credentialDocument
+	if e != nil || len(raw) > 8192 || iam.Hash(string(raw)) != b.Version || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &file) != nil {
 		return nil, denied
 	}
-	member := *p
-	member.secret = file.Secret
-	return &member, nil
+	return p.withCredential(file)
 }
 func (a *App) accountChange(s *State, u Actor, c Command, now time.Time) error {
 	id := c.ID

@@ -20,6 +20,7 @@ type businessAccount struct {
 	Write, Disabled          bool
 }
 type restProfile struct {
+	release                                                               func()
 	binding                                                               *AccountBinding
 	Zone                                                                  string                     `json:"zone,omitempty"`
 	Accounts                                                              map[string]businessAccount `json:"accounts,omitempty"`
@@ -246,10 +247,11 @@ func (p *restProfile) probe(ctx context.Context) error {
 	return nil
 }
 func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
-	p, err := a.resolve(p)
+	p, err := a.resolve(ctx, p)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer p.finish()
 	s := r.Contract
 	if p == nil || account != p.Account || !valid(who, id) || s == nil {
 		return nil, 0, denied

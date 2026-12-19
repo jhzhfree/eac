@@ -14,6 +14,9 @@ func (a *App) WorkerProfile() string {
 	for name, x := range a.Accounts {
 		profiles[name] = M{"project": x.Project, "write": x.Write}
 	}
+	if a.bao != nil {
+		profiles["/bao"] = digest(a.bao.cfg)
+	}
 	if len(a.rest) > 0 {
 		connectors := M{}
 		for sys, p := range a.rest {

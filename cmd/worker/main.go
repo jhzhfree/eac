@@ -23,12 +23,18 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid worker REST configuration")
 	}
+	if raw := os.Getenv("EAC_BAO"); raw != "" && a.RegisterBao(raw) != nil {
+		log.Fatal("invalid OpenBao configuration")
+	}
 	if len(os.Args) == 2 && os.Args[1] == "profile" {
 		fmt.Println(a.WorkerProfile())
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	finished := make(chan struct{})
+	go func() { defer close(finished); a.RunLeaseCleanup(ctx) }()
+	defer func() { stop(); <-finished }()
 	binding := zone.Binding{Tenant: os.Getenv("TENANT"), Zone: b.Zone, Environment: b.Environment, Profile: a.WorkerProfile()}
 	if err := zone.Run(ctx, os.Getenv("WORKER_DIR"), os.Getenv("GATEWAY"), binding, a.ExecuteWorker); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal("worker startup failed")

@@ -35,10 +35,11 @@ func (a *App) accountProbe(ctx context.Context, system string, p *restProfile) e
 		return denied
 	}
 	if p.backend.Zone == a.Backend.Zone {
-		member, e := a.resolve(p)
+		member, e := a.resolve(ctx, p)
 		if e != nil {
 			return e
 		}
+		defer member.finish()
 		return member.probe(ctx)
 	}
 	_, _, e := a.remoteREST(ctx, restTask{System: System{Code: system}}, p, "", iam.ID(), a.rest[system].fingerprint(), "probe", active)
@@ -128,10 +129,11 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 		if t.Revision != profile.fingerprint() || t.Who != "" || job.Arguments != nil || m.Contract != nil {
 			return zone.Result{}, denied
 		}
-		member, e := a.resolve(p)
+		member, e := a.resolve(ctx, p)
 		if e != nil {
 			return zone.Result{}, e
 		}
+		defer member.finish()
 		return zone.Result{}, member.probe(ctx)
 	}
 	if t.Operation != "invoke" && t.Operation != "receipt" || m.System != x.Code || m.Contract == nil || a.restRevision(m, x) == "" || digest([]any{m, x, profile.fingerprint(), t.Binding}) != t.Revision {
