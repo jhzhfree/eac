@@ -205,4 +205,14 @@ func TestSilenceCluster(t *testing.T) {
 	wait(2, 1, false)
 	post(`{"id":"` + row["id"].(string) + `","reason":"done"}`)
 	wait(2, 0, false)
+	if os.Getenv("EAC_TEST_REJOIN") == "1" {
+		next := post(`{"alert":"EACScrapeDown","minutes":5,"reason":"offline maintenance"}`)
+		wait(2, 1, false)
+		t.Log("offline changes")
+		wait(3, 1, true)
+		// Require the new ID, then check expiration propagates after rejoin.
+		post(`{"id":"` + next["id"].(string) + `","reason":"rejoined"}`)
+		wait(3, 0, true)
+		t.Log("rejoined with no resurrected silence")
+	}
 }

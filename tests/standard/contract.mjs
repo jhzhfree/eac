@@ -58,6 +58,8 @@ try {
                             ? [
                                   {
                                       id: "case",
+                                      copies: 3,
+                                      divergent: false,
                                       alert: "EACLeaseUnhealthy",
                                       endsAt: new Date().toISOString(),
                                       reason: "fixed",
@@ -423,6 +425,7 @@ try {
     await page.getByText("Alert silences").click();
     await page.getByText(/Silences synchronized/).waitFor();
     await click("Create silence");
+    await page.getByText("Silence copies 3/3").waitFor();
     await click("Expire silence");
     await page
         .getByRole("button", { name: "Expire silence" })

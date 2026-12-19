@@ -59,6 +59,8 @@ const labels: Record<string, string> = {
   隔离回执: "Hold receipt",
   重新对账: "Recheck receipt",
   "处置原因或工单号（请勿填写密钥）": "Reason or case ID (omit secrets)",
+  静默副本: "Silence copies",
+  "内容冲突，暂停解除": "Conflicting copies, expiration disabled",
   告警静默: "Alert silences",
   告警名称: "Alert name",
   "静默操作原因（请勿填写密钥）": "Silence reason (omit secrets)",

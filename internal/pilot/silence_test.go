@@ -64,7 +64,7 @@ func TestSilenceDivergence(t *testing.T) {
 		c.backend.Endpoint = srv.URL
 	}
 	v := a.manager.view(t.Context())
-	if v.synced || v.reachable != 3 || len(v.rows) != 1 {
+	if v.synced || !v.divergent[strings.Repeat("a", 36)] || v.copies[strings.Repeat("a", 36)] != 3 || v.reachable != 3 || len(v.rows) != 1 {
 		t.Fatal("divergence hidden")
 	}
 }

@@ -18,7 +18,14 @@ const alert = ref(alerts[0]),
   failed = ref(false);
 const cluster = ref<{ reachable: number; total: number; synced: boolean }>();
 const rows = ref<
-  { id: string; alert: string; reason: string; endsAt: string }[]
+  {
+    id: string;
+    copies: number;
+    divergent: boolean;
+    alert: string;
+    reason: string;
+    endsAt: string;
+  }[]
 >([]);
 async function refresh(change?: object) {
   if (busy.value) return;
@@ -81,9 +88,13 @@ function update(id?: string) {
     <article v-for="row in rows" :key="row.id">
       <b>{{ row.alert }}</b> · {{ new Date(row.endsAt).toLocaleString() }}
       <p>{{ row.reason }}</p>
+      <p v-if="cluster && cluster.total > 1">
+        {{ t("静默副本") }} {{ row.copies }}/{{ cluster.total }}
+        <strong v-if="row.divergent">{{ t("内容冲突，暂停解除") }}</strong>
+      </p>
       <button
         v-if="role === 'operator'"
-        :disabled="busy"
+        :disabled="busy || row.divergent"
         @click="update(row.id)"
       >
         {{ t("解除静默") }}

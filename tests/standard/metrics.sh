@@ -5,6 +5,7 @@ umask 077
 dir=$(mktemp -d)
 cleanup() {
     if [ -n "${probe:-}" ]; then docker rm -f "$probe" >/dev/null; fi
+    if [ -n "${returning:-}" ]; then docker rm -fv "$returning" >/dev/null; fi
     for id in ${alerts:-} ${monitor:-} ${db:-}; do docker stop -t 2 "$id" >/dev/null || true; done
     if [ -n "${net:-}" ]; then docker network rm "$net" >/dev/null; fi
     rm -f "$dir/test" "$dir/token"
@@ -31,10 +32,11 @@ openssl rand -hex 32 >"$dir/alerts/token"
 echo http://eac:8080/slack >"$dir/alerts/slack-url"
 echo http://eac:8080/notify >"$dir/alerts/url"
 alert() {
-    docker run --rm --network "$net" --user "$(id -u):$(id -g)" \
+    docker run $remove --network "$net" --user "$(id -u):$(id -g)" \
         -v "$PWD/deploy/monitoring/alertmanager-multi.yml:/etc/alertmanager/alertmanager.yml:ro" \
         -v "$dir/alerts:/run/eac/alerts:ro" "$@"
 }
+remove=--rm
 alert --entrypoint /bin/amtool "$am" check-config /etc/alertmanager/alertmanager.yml
 if [ "$targets" = ha-targets ]; then
     alerts=""
@@ -43,10 +45,14 @@ if [ "$targets" = ha-targets ]; then
         for other in alertmanager alertmanager-b alertmanager-c; do
             if [ "$other" != "$name" ]; then set -- "$@" "--cluster.peer=$other:9094"; fi
         done
-        node=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias "$name" --tmpfs /alertmanager:mode=1777 "$am" \
+        if [ "$name" = alertmanager-c ] && [ "${EAC_TEST_REJOIN:-}" = 1 ]; then
+            remove=""
+            set -- "$@" --cluster.pushpull-interval=3s
+        fi
+        node=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias "$name" -v /alertmanager "$am" \
             --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager \
             --cluster.listen-address=0.0.0.0:9094 "$@")
-        alerts="$alerts $node"
+        if [ -z "$remove" ]; then returning=$node; else alerts="$alerts $node"; fi
     done
 else
     alerts=$(alert -e NO_PROXY="*" -e no_proxy="*" -d --network-alias alertmanager --tmpfs /alertmanager:mode=1777 "$am" \
@@ -61,13 +67,28 @@ if [ "$targets" = ha-targets ]; then
         sleep 1
     done
     probe=$(docker run -d --network "$net" -v "$dir:/run/eac/metrics:ro" \
-        -e EAC_TEST_DATABASE="postgres://postgres:$pass@database/postgres?sslmode=disable" -e EAC_TEST_ALERT_HA=1 \
+        -e EAC_TEST_DATABASE="postgres://postgres:$pass@database/postgres?sslmode=disable" -e EAC_TEST_ALERT_HA=1 -e EAC_TEST_REJOIN="${EAC_TEST_REJOIN:-}" \
         --entrypoint /run/eac/metrics/test postgres:17-alpine -test.run '^TestSilenceCluster$' -test.v)
     for i in $(seq 1 65); do
-        if docker logs "$probe" 2>&1 | grep -q 'replicated silence'; then docker kill "$node"; alerts=${alerts% "$node"}; break; fi
+        if docker logs "$probe" 2>&1 | grep -q 'replicated silence'; then
+            if [ -n "${returning:-}" ]; then
+                docker stop -t 12 "$node"
+            else
+                docker kill "$node"
+                alerts=${alerts% "$node"}
+            fi
+            break
+        fi
         if [ "$(docker inspect -f '{{.State.Running}}' "$probe")" = false ]; then break; fi
         sleep 1
     done
+    if [ -n "${returning:-}" ]; then
+        for i in $(seq 1 65); do
+            if docker logs "$probe" 2>&1 | grep -q 'offline changes'; then docker start "$returning"; break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$probe")" = false ]; then break; fi
+            sleep 1
+        done
+    fi
     status=$(docker wait "$probe")
     docker logs "$probe"
     docker rm "$probe"

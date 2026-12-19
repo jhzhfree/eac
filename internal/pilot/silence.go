@@ -134,6 +134,8 @@ func (s silence) managed() string {
 }
 
 type silenceView struct {
+	copies           map[string]int
+	divergent        map[string]bool
 	rows             []silence
 	owner            map[string]*alertClient
 	reachable, total int
@@ -158,8 +160,8 @@ func (c *alertClient) view(ctx context.Context) silenceView {
 		}()
 	}
 	wg.Wait()
-	v := silenceView{owner: map[string]*alertClient{}, total: len(clients), synced: true}
-	var first string
+	v := silenceView{copies: map[string]int{}, divergent: map[string]bool{}, owner: map[string]*alertClient{}, total: len(clients), synced: true}
+	content := map[string]string{}
 	for i, r := range results {
 		if r.err != nil || r.rows == nil {
 			v.synced = false
@@ -167,22 +169,32 @@ func (c *alertClient) view(ctx context.Context) silenceView {
 		}
 		v.reachable++
 		v.owner[""] = clients[i]
-		active := map[string]silence{}
+		seen := map[string]bool{}
 		for _, row := range r.rows {
 			if row.managed() == "" {
 				continue
 			}
-			active[row.ID] = row
+			if seen[row.ID] {
+				v.divergent[row.ID] = true
+				continue
+			}
+			seen[row.ID] = true
+			hash := digest(row)
+			if previous, ok := content[row.ID]; ok && previous != hash {
+				v.divergent[row.ID] = true
+			}
+			content[row.ID] = hash
+			v.copies[row.ID]++
 			if v.owner[row.ID] == nil {
 				v.rows = append(v.rows, row)
 				v.owner[row.ID] = clients[i]
 			}
 		}
-		hash := digest(active)
-		if first != "" && first != hash {
+	}
+	for id, count := range v.copies {
+		if count != v.total || v.divergent[id] {
 			v.synced = false
 		}
-		first = hash
 	}
 	return v
 }
@@ -242,6 +254,9 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 			continue
 		}
 		if b.ID == row.ID {
+			if v.divergent[row.ID] {
+				return nil, conflict
+			}
 			if a.event(ctx, u.ID, "silence.expire.request", row.ID, M{"reason": b.Reason, "alert": name}) != nil {
 				return nil, unavailable
 			}
@@ -253,7 +268,7 @@ func (a *App) silences(r *http.Request, u Actor) (M, error) {
 			}
 			return M{"expired": true}, nil
 		}
-		items = append(items, M{"id": row.ID, "alert": name, "endsAt": row.Ends, "reason": row.Comment})
+		items = append(items, M{"copies": v.copies[row.ID], "divergent": v.divergent[row.ID], "id": row.ID, "alert": name, "endsAt": row.Ends, "reason": row.Comment})
 	}
 	if b.ID != "" {
 		return nil, conflict
