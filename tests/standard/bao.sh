@@ -4,7 +4,7 @@ set -eu
 umask 077
 dir=$(mktemp -d)
 cleanup() {
-    for id in ${bao:-} ${pg:-}; do docker stop -t 2 "$id" >/dev/null || true; done
+    for id in ${watcher:-} ${primary:-} ${standby:-} ${bao:-} ${pg:-}; do docker stop -t 2 "$id" >/dev/null || true; done
     if [ -n "${net:-}" ]; then docker network rm "$net" >/dev/null || true; fi
     rm -f "$dir/test" "$dir/ca" "$dir/token" "$dir/queue.key" "$dir/leases/"*/*.lease
     if [ -d "$dir/leases" ]; then rmdir "$dir/leases/first" "$dir/leases/second" "$dir/leases"; fi
@@ -81,19 +81,55 @@ run_fixture inventory
 test "$(count_roles)" = 0
 echo "PASS: unjournaled lease reconciled from dedicated role inventory"
 
+# Replicate the queue independently from the business database.
+primary=$(docker run -d --rm --network "$net" --network-alias writer -e POSTGRES_PASSWORD="$pass" postgres:17-alpine)
+for i in $(seq 1 45); do
+    if docker exec "$primary" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 1
+done
+docker exec "$primary" sh -c 'echo "host replication postgres all scram-sha-256" >> "$PGDATA/pg_hba.conf"'
+docker exec "$primary" psql -U postgres -c 'SELECT pg_reload_conf()'
+standby=$(docker run -d --rm --network "$net" --network-alias follower -u postgres -e PGPASSWORD="$pass" --entrypoint sh postgres:17-alpine -ec '
+    pg_basebackup -h writer -U postgres -D /tmp/replica -R -X stream
+    exec postgres -D /tmp/replica')
+sql() { docker exec "$1" psql -U postgres -At -v ON_ERROR_STOP=1 -c "$2"; }
+for i in $(seq 1 45); do
+    if [ "$(sql "$primary" "SELECT count(*) FROM pg_stat_replication WHERE state='streaming'")" = 1 ]; then break; fi
+    sleep 1
+done
+replica_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$standby")
+test "$(sql "$standby" 'SELECT pg_is_in_recovery()')" = t
 # No writable fixture volume is shared by these two clients.
 run_database_fixture() {
-    docker run --rm --network "$net" -v "$dir:/fixture:ro" -e EAC_TEST_BAO_PHASE="$1" -e SSL_CERT_FILE=/fixture/ca \
-        -e EAC_TEST_DATABASE="postgres://postgres:$pass@database/postgres?sslmode=disable" \
+    docker run "$2" --network "$net" -v "$dir:/fixture:ro" -e EAC_TEST_PROMOTED="$replica_ip" -e EAC_TEST_BAO_PHASE="$1" -e SSL_CERT_FILE=/fixture/ca \
+        -e EAC_TEST_DATABASE="postgres://postgres:$pass@writer,follower/postgres?sslmode=disable&target_session_attrs=read-write&connect_timeout=2" \
         -e EAC_TEST_BAO_HOST="$(docker inspect -f '{{.Config.Hostname}}' "$bao")" \
         -e EAC_TEST_BAO_CIDR="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$net")" \
         --entrypoint /fixture/test postgres:17-alpine -test.run '^TestBaoLive$' -test.v
 }
 status=0
-run_database_fixture dbcrash || status=$?
+run_database_fixture dbcrash --rm || status=$?
 test "$status" = 42
 test "$(count_roles)" = 1
-docker exec "$pg" psql -U postgres -v ON_ERROR_STOP=1 -c 'UPDATE eac_lease SET due=clock_timestamp()'
-run_database_fixture dbrecover
+watcher=$(run_database_fixture dbrecover -d)
+for i in $(seq 1 30); do
+    if docker logs "$watcher" 2>&1 | grep -q 'watcher connected'; then break; fi
+    sleep 1
+done
+docker logs "$watcher" 2>&1 | grep 'watcher connected'
+lsn=$(sql "$primary" 'SELECT pg_current_wal_flush_lsn()')
+for i in $(seq 1 15); do
+    if [ "$(sql "$standby" "SELECT pg_last_wal_replay_lsn()>='$lsn'::pg_lsn")" = t ]; then break; fi
+    sleep 1
+done
+test "$(sql "$standby" 'SELECT count(*) FROM eac_lease WHERE due>now()')" = 1
+docker stop -t 3 "$primary" >/dev/null
+primary=
+test "$(sql "$standby" 'SELECT pg_promote(true,20)')" = t
+status=$(docker wait "$watcher")
+docker logs "$watcher"
+docker rm "$watcher" >/dev/null
+watcher=
+test "$status" = 0
 test "$(count_roles)" = 0
 echo "PASS: database-backed takeover without a shared queue volume"

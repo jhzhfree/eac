@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func openTestQueue(t *testing.T, a *App) {
@@ -185,16 +187,41 @@ func TestBaoLive(t *testing.T) {
 		a.DB = db
 		t.Setenv("EAC_LEASE_MODE", "postgres")
 		t.Setenv("EAC_LEASE_KEY_FILE", "/fixture/queue.key")
-		if _, err := a.ConfigureLeaseQueue(); err != nil {
+		closeQueue, err := a.ConfigureLeaseQueue()
+		defer closeQueue()
+		if err != nil {
 			t.Fatal(err)
 		}
 		if phase == "dbrecover" {
-			a.sweepLeases(t.Context())
-			var n int
-			if db.QueryRow(t.Context(), "SELECT count(*) FROM eac_lease").Scan(&n) != nil || n != 0 {
-				t.Fatal("database takeover")
+			q := a.bao.database.db
+			var due time.Time
+			if q.QueryRow(t.Context(), "SELECT due FROM eac_lease WHERE due>now()").Scan(&due) != nil {
+				t.Fatal("missing initial protection")
 			}
-			return
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			done := make(chan struct{})
+			go func() { defer close(done); a.RunLeaseCleanup(ctx) }()
+			defer func() { cancel(); <-done }()
+			t.Log("watcher connected to primary")
+			for {
+				select {
+				case <-ctx.Done():
+					t.Fatal("takeover timeout")
+				case <-time.After(time.Second):
+					var n int
+					var host string
+					if q.QueryRow(ctx, "SELECT count(*),host(inet_server_addr()) FROM eac_lease").Scan(&n, &host) != nil {
+						continue
+					}
+					if n == 0 {
+						if time.Now().Before(due) || host != os.Getenv("EAC_TEST_PROMOTED") {
+							t.Fatal("early or wrong-host takeover")
+						}
+						t.Logf("natural takeover on promoted standby, %s after due", time.Since(due).Round(time.Millisecond))
+						return
+					}
+				}
+			}
 		}
 	} else if phase == "" {
 		openTestQueue(t, &a)

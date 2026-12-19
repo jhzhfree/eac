@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
 )
@@ -45,8 +46,7 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 	if e != nil || len(secret) < 32 {
 		return noop, invalid
 	}
-	db := a.DB
-	closeDB := noop
+	var cfg *pgxpool.Config
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if file := os.Getenv("EAC_LEASE_DSN_FILE"); file != "" {
@@ -61,15 +61,31 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 		if e != nil || u.Hostname() == "" || u.Scheme != "postgres" && u.Scheme != "postgresql" || a.Backend.Environment != "test" && (u.Query().Get("sslmode") != "verify-full" || u.Query().Get("target_session_attrs") != "read-write") {
 			return noop, invalid
 		}
-		db, e = pgxpool.New(ctx, dsn)
+		cfg, e = pgxpool.ParseConfig(dsn)
 		if e != nil {
 			return noop, invalid
 		}
-		closeDB = db.Close
-	}
-	if db == nil {
+	} else if a.DB != nil {
+		cfg = a.DB.Config()
+	} else {
 		return noop, invalid
 	}
+	// Keep the control pool free while the queue fails over. Validate both
+	// newly dialed hosts and idle connections that may have been demoted.
+	cfg.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
+	cfg.ConnConfig.ConnectTimeout = 2 * time.Second
+	cfg.MinConns = 0
+	cfg.MaxConns = min(cfg.MaxConns, 8)
+	cfg.PrepareConn = func(ctx context.Context, c *pgx.Conn) (bool, error) {
+		var writable bool
+		err := c.QueryRow(ctx, "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'").Scan(&writable)
+		return err == nil && writable, nil
+	}
+	db, e := pgxpool.NewWithConfig(ctx, cfg)
+	if e != nil {
+		return noop, invalid
+	}
+	closeDB := db.Close
 	var ready bool
 	if db.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off' AND has_table_privilege('eac_lease','SELECT') AND has_table_privilege('eac_lease','INSERT') AND has_table_privilege('eac_lease','UPDATE') AND has_table_privilege('eac_lease','DELETE') AND has_table_privilege('eac_lease_health','INSERT') AND has_table_privilege('eac_lease_health','UPDATE') AND has_table_privilege('eac_lease_health','SELECT')`).Scan(&ready) != nil || !ready {
 		closeDB()

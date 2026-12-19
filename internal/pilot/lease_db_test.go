@@ -41,7 +41,9 @@ func TestDBLease(t *testing.T) {
 	}
 	t.Setenv("EAC_LEASE_MODE", "postgres")
 	t.Setenv("EAC_LEASE_KEY_FILE", key)
-	if _, e := a.ConfigureLeaseQueue(); e != nil {
+	closeQueue, e := a.ConfigureLeaseQueue()
+	defer closeQueue()
+	if e != nil {
 		t.Fatal(e)
 	}
 	q := a.bao.database
