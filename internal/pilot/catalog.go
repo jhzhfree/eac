@@ -4,48 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"github.com/jhzhfree/eac/internal/contract"
-	"github.com/jhzhfree/eac/internal/ticket"
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 )
-
-// A document is data only. Reject external links, embedded examples, credentials,
-// arbitrary extensions and structures the fixed ticket mapping cannot represent.
-func inspect(v any, depth int) bool {
-	if depth > 16 {
-		return false
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		for k, value := range x {
-			n := strings.ToLower(k)
-			if strings.HasPrefix(n, "x-") || strings.HasPrefix(n, "$") {
-				return false
-			}
-			switch n {
-			case "default", "example", "examples", "servers", "security", "securityschemes", "callbacks", "links", "password", "authorization", "secret", "token", "oneof", "anyof", "allof", "items", "webhooks":
-				return false
-			}
-			if !inspect(value, depth+1) {
-				return false
-			}
-		}
-	case []any:
-		for _, part := range x {
-			if !inspect(part, depth+1) {
-				return false
-			}
-		}
-	case string:
-		if len(x) > 512 || strings.Contains(strings.ToLower(x), "bearer ") {
-			return false
-		}
-	}
-	return true
-}
 
 type importRequest struct {
 	Remote                       string
@@ -64,46 +27,7 @@ func parseDocument(in importRequest) (Manifest, error) {
 		}
 		return Manifest{System: in.System, Service: in.Service, Tool: in.OperationID, Operation: restOperation(spec), Tag: "openapi", Description: "REST " + in.OperationID, Contract: spec}, nil
 	}
-	if len(in.References) != 0 {
-		return Manifest{}, invalid
-	}
-	var raw map[string]any
-	var doc struct {
-		OpenAPI string
-		Paths   map[string]map[string]struct {
-			OperationID string
-			Responses   map[string]json.RawMessage
-		}
-	}
-	if !valid(in.Service, in.System, in.OperationID) || len(in.Document) > 30000 || json.Unmarshal(in.Document, &raw) != nil || !inspect(raw, 0) || json.Unmarshal(in.Document, &doc) != nil || !strings.HasPrefix(doc.OpenAPI, "3.") {
-		return Manifest{}, invalid
-	}
-	seen := map[string]bool{}
-	var chosen Manifest
-	for path, methods := range doc.Paths {
-		for method, operation := range methods {
-			id := operation.OperationID
-			if !valid(id) || seen[id] || len(operation.Responses) == 0 {
-				return Manifest{}, invalid
-			}
-			seen[id] = true
-			if id != in.OperationID {
-				continue
-			}
-			if path != "/tickets" || method != "get" && method != "post" {
-				return Manifest{}, invalid
-			}
-			kind := "list"
-			if method == "post" {
-				kind = "submit"
-			}
-			chosen = Manifest{System: in.System, Service: in.Service, Tool: id, Operation: kind, Tag: "openapi", Description: "Reviewed ticket operation " + id}
-		}
-	}
-	if chosen.Tool == "" {
-		return Manifest{}, invalid
-	}
-	return chosen, nil
+	return parseTicketDocument(in)
 }
 func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if u.Role != "author" {
@@ -166,21 +90,6 @@ type Connector interface {
 // Execute uses the fixed DNS and redirect policy.
 func (b *Backend) Execute(req *http.Request) (*http.Response, error) { return b.client.Do(req) }
 
-// Sandbox has no endpoint or credential fields and never constructs an HTTP request.
-func sandbox(body []byte) (M, error) {
-	var in struct {
-		Profile, Operation string
-		Input              Input
-	}
-	if decode(bytes.NewReader(body), &in) != nil || in.Profile != "sandbox" || risk(in.Operation) == "" || !in.Input.check(in.Operation) {
-		return nil, invalid
-	}
-	x := ticket.Item{ID: 1, Project: "sandbox", Requester: "test-instance", Title: "Sample"}
-	if in.Operation != "list" {
-		x.Title = in.Input.Title
-	}
-	return M{"mode": "isolated", "outbound": false, "items": []ticket.Item{x}}, nil
-}
 func (a *App) assets(s State, p Identity, service, method string, params json.RawMessage) (M, error) {
 	var q struct {
 		URI, Name string

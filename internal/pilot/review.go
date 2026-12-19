@@ -3,7 +3,6 @@ package pilot
 import (
 	"context"
 	"encoding/json"
-	"github.com/jhzhfree/eac/internal/ticket"
 	"time"
 )
 
@@ -36,24 +35,7 @@ func (a *App) review(s State, r Release) M {
 		}
 		return M{"risk": risk, "method": r.Contract.Method, "path": r.Contract.Path, "input": r.Contract.InputSchema(), "output": r.Contract.OutputSchema(), "mapping": r.Contract.Inputs, "zone": s.Systems[r.System].Zone, "connectorRevision": fingerprint, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
 	}
-	path := "/tickets"
-	zoneName := s.Systems[r.System].Zone
-	connector := a.Backend.Fingerprint()
-	if b, ok := a.Hub.Route(zoneName); ok {
-		connector = b.Profile
-	}
-	if r.Source != "" {
-		path = r.Source
-		connector = r.Pin
-		if f := a.sources[r.Source]; f != nil {
-			path = f.Origin + "/mcp/" + f.Service + "#" + f.Tool
-		}
-	}
-	return M{"risk": risk, "method": method, "path": path, "input": schema(r.Operation),
-		"output":  M{"ticketId": "int64", "title": "string", "project": "string", "requester": "string"},
-		"mapping": M{"requester": "verified instance or delegate", "project": "approved account", "requestId": "invocationId"},
-		"zone":    zoneName, "connectorRevision": connector, "matchesConfiguration": a.current(&s, r),
-		"previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+	return a.ticketReview(s, r, previous, method, risk)
 }
 func (a *App) portal(s State, id, delegate string) M {
 	rows := M{}
@@ -109,14 +91,10 @@ func (a *App) validate(ctx context.Context, u Actor, id string, data json.RawMes
 		}
 		return M{"mode": "mock", "schema": "passed", "example": mapped}, nil
 	}
-	sample := ticket.Item{ID: 1, Project: "sample", Requester: "sample", Title: "Sample ticket"}
-	if r.Operation != "list" {
-		sample.Title = in.Title
-	}
 	if a.event(ctx, u.ID, "validate", id, M{"mode": "mock", "schema": "passed"}) != nil {
 		return nil, unavailable
 	}
-	return M{"mode": "mock", "schema": "passed", "example": []ticket.Item{sample}}, nil
+	return M{"mode": "mock", "schema": "passed", "example": ticketExample(r, in)}, nil
 }
 func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	if c.Action == "batchReapprove" {

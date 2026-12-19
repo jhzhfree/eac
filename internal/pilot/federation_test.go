@@ -50,7 +50,7 @@ func TestFederationDrift(t *testing.T) {
 				t.Error("unlisted tool")
 			}
 			calls.Add(1)
-			raw, _ := json.Marshal(Result{Status: "SUCCESS", Items: []ticket.Item{{ID: 2, Project: "it", Requester: "agent", Title: "ok"}}})
+			raw, _ := json.Marshal(M{"status": "SUCCESS", "items": []ticket.Item{{ID: 2, Project: "it", Requester: "agent", Title: "ok"}}})
 			result["content"] = []M{{"type": "text", "text": string(raw)}}
 		default:
 			t.Error("unknown method")

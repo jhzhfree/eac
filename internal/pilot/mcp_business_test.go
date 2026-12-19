@@ -22,9 +22,10 @@ func TestBusinessMCP(t *testing.T) {
 		t.Skip("isolated Redis")
 	}
 	secret := iam.ID()
-	var calls atomic.Int32
+	var calls, requests atomic.Int32
 	var drift atomic.Bool
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.URL.Path != "/mcp/inventory" || bearer(r) != secret {
 			t.Error("isolation")
 			w.WriteHeader(403)
@@ -115,6 +116,13 @@ func TestBusinessMCP(t *testing.T) {
 
 	m := Manifest{Operation: "list", System: "assets", Tool: "lookup", Service: "inventory", Source: "stock", Description: "Inventory", Pin: obs["pin"].(string)}
 	rev := run("author", Command{Action: "candidate", Manifest: m})
+	before := requests.Load()
+	body, _ := json.Marshal(M{"Profile": "sandbox", "Revision": rev, "Input": M{"code": "A"}, "Response": M{"assets": []M{{"owner": "test-instance", "site": "sandbox", "name": "fan", "available": 1, "private": "hidden"}}}})
+	mock, e := a.simulate(ctx, Actor{"author", "author"}, body)
+	payload, _ := json.Marshal(mock)
+	if e != nil || mock["responseChecked"] != true || requests.Load() != before || strings.Contains(string(payload), "hidden") || !strings.Contains(string(payload), "fan") {
+		t.Fatal("MCP sandbox", e)
+	}
 	run("reviewer", Command{Action: "approve", ID: rev})
 	run("operator", Command{Action: "activate", ID: rev})
 	grant := run("author", Command{Action: "subscribe", Grant: Grant{Release: rev, Instance: "agent", Account: "warehouse", Action: "both", Expires: time.Now().Unix() + 120}})

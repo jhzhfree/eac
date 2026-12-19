@@ -6,7 +6,6 @@ import (
 	"errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/iam"
-	"github.com/jhzhfree/eac/internal/ticket"
 	"github.com/redis/go-redis/v9"
 	"time"
 )
@@ -22,13 +21,12 @@ func (p Identity) valid(s State) bool {
 }
 
 type Result struct {
-	Records   *[]M          `json:"records,omitempty"`
-	ReceiptID int64         `json:"receiptId,omitempty"`
-	Ref       string        `json:"resultRef,omitempty"`
-	ID        string        `json:"invocationId"`
-	Status    string        `json:"status"`
-	Receipt   int64         `json:"ticketId,omitempty"`
-	Items     []ticket.Item `json:"items,omitempty"`
+	Records   *[]M   `json:"records,omitempty"`
+	ReceiptID int64  `json:"receiptId,omitempty"`
+	Ref       string `json:"resultRef,omitempty"`
+	ID        string `json:"invocationId"`
+	Status    string `json:"status"`
+	ticketResult
 }
 
 var mismatch = errors.New("IDEMPOTENCY_CONFLICT")

@@ -243,12 +243,16 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			reject(invalid)
 			return
 		}
-		result, e := sandbox(raw)
+		result, e := a.simulate(ctx, u, raw)
 		if e != nil {
 			reject(e)
 			return
 		}
-		if a.event(ctx, u.ID, "sandbox", "test-instance", M{"outbound": false}) != nil {
+		target, _ := result["revision"].(string)
+		if target == "" {
+			target = "test-instance"
+		}
+		if a.event(ctx, u.ID, "sandbox", target, M{"outbound": false, "responseChecked": result["responseChecked"]}) != nil {
 			reject(unavailable)
 			return
 		}
@@ -447,15 +451,6 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, result)
 	}
 }
-func schema(op string) M {
-	props := M{"page": M{"type": "integer", "minimum": 0, "maximum": 5}}
-	req := []string{}
-	if op != "list" {
-		props = M{"title": M{"type": "string", "maxLength": 240}, "key": M{"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"}}
-		req = []string{"title", "key"}
-	}
-	return M{"type": "object", "properties": props, "required": req, "additionalProperties": false}
-}
 func (a *App) catalog(s State, p Identity, service string, q map[string][]string) []M {
 	items := []M{}
 	s.grantIndex = map[string]map[string]Subscription{}
@@ -487,7 +482,7 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 			}
 		}
 		if !skip {
-			item := M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}}
+			item := M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "annotations": M{"readOnlyHint": r.Operation == "list"}}
 			if r.MCP != nil {
 				item["inputSchema"] = r.MCP.MCPSchema()
 				item["outputSchema"] = a.sources[r.Source].Projection.OutputSchema()
@@ -495,6 +490,8 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 			if r.Contract != nil {
 				item["inputSchema"] = r.Contract.InputSchema()
 				item["outputSchema"] = r.Contract.OutputSchema()
+			} else if r.MCP == nil {
+				item["inputSchema"] = schema(r.Operation)
 			}
 			items = append(items, item)
 		}
