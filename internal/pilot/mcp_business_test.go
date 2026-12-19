@@ -26,7 +26,7 @@ func TestBusinessMCP(t *testing.T) {
 	var drift atomic.Bool
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path != "/mcp/inventory" || bearer(r) != secret {
+		if r.URL.Path != "/mcp" || bearer(r) != secret {
 			t.Error("isolation")
 			w.WriteHeader(403)
 			return
@@ -76,6 +76,9 @@ func TestBusinessMCP(t *testing.T) {
 		t.Fatal("missing credential")
 	}
 	config := strings.Replace(string(raw), `"stock": {`, `"stock":{"token":"`+secret+`",`, 1)
+	if a.RegisterSources(strings.Replace(config, "/mcp", "/mcp/../other", 1)) == nil {
+		t.Fatal("unsafe path")
+	}
 	if a.RegisterSources(config) != nil {
 		t.Fatal("config")
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/jhzhfree/eac/internal/ticket"
 )
@@ -166,4 +167,62 @@ func (a *App) ticketReview(s State, r, previous Release, method, risk string) M 
 		"mapping": M{"requester": "verified instance or delegate", "project": "approved account", "requestId": "invocationId"},
 		"zone":    zoneName, "connectorRevision": connector, "matchesConfiguration": a.current(&s, r),
 		"previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+}
+
+func (out ticketResult) recordTicket(info M) { info["ticketId"] = out.Receipt }
+
+func (a *App) dispatchTicketSource(ctx context.Context, f *Source, g Grant, who string, in Input, out *Result, r Release) error {
+	items, e := f.readTickets(ctx, who, a.Accounts[g.Account].Project, in)
+	if e == denied {
+		return a.quarantine(ctx, r)
+	}
+	if e != nil {
+		out.Status = "FAILED"
+		return e
+	}
+	out.Items = items
+	out.Status = "SUCCESS"
+	return nil
+}
+
+func (a *App) dispatchTickets(ctx context.Context, s State, p Identity, key, gid string, g Grant, r Release, who string, in Input, out *Result, check func(context.Context) bool, failures int) error {
+	requestID := out.ID
+
+	items, e := a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
+	// A single read retry must re-check both credential and grant after the first attempt.
+	if e == downstream && r.Operation == "list" && ctx.Err() == nil {
+		next, err := a.runtimeState(ctx)
+		if err != nil {
+			return unavailable
+		}
+		_, approved, _, allowed := next.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
+		if !allowed || approved != gid || !p.valid(next) {
+			return denied
+		}
+		items, e = a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
+	}
+	if e == unavailable && s.Systems[r.System].Zone != a.Backend.Zone {
+		return unavailable
+	}
+	if e != nil {
+		out.Status = "FAILED"
+		if e == downstream {
+			a.Cache.Incr(ctx, "failures")
+			a.Cache.Expire(ctx, "failures", 15*time.Second)
+			if r.Operation != "list" {
+				out.Status = "UNKNOWN"
+				return nil
+			}
+		}
+		return e
+	}
+	if failures > 0 {
+		a.Cache.Del(ctx, "failures")
+	}
+	out.Status = "SUCCESS"
+	out.Items = items
+	if r.Operation != "list" {
+		out.Receipt = items[0].ID
+	}
+	return nil
 }

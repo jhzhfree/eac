@@ -12,7 +12,7 @@ import (
 
 // Source allows one stateless MCP read tool per deployment-owned alias.
 type Source struct {
-	System, Project                                                      string
+	System, Project, Path                                                string
 	Projection                                                           *contract.MCPProjection
 	Origin, Network, Service, Tool, Account, Token, AuthorizationVersion string
 	client                                                               *http.Client
@@ -29,10 +29,13 @@ func (a *App) RegisterSources(raw string) error {
 			return invalid
 		}
 		if f.Projection != nil {
-			if !valid(f.System, f.Project) || !f.Projection.Valid() {
+			if f.Path == "" {
+				f.Path = "/mcp/" + f.Service
+			}
+			if len(f.Path) > 256 || !fixedPath.MatchString(f.Path) || !valid(f.System, f.Project) || !f.Projection.Valid() {
 				return invalid
 			}
-		} else if f.System != "" || f.Project != "" || a.Accounts[f.Account].Project == "" {
+		} else if f.Path != "" || f.System != "" || f.Project != "" || a.Accounts[f.Account].Project == "" {
 			return invalid
 		}
 		b := Backend{Endpoint: f.Origin, Network: f.Network, Environment: "production"}
@@ -50,7 +53,11 @@ func (f *Source) rpc(ctx context.Context, method string, params M, result any) e
 }
 func (f *Source) invoke(ctx context.Context, method string, params M, result any, who, project string) error {
 	msg, _ := json.Marshal(M{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	req, e := http.NewRequestWithContext(ctx, "POST", f.Origin+"/mcp/"+f.Service, bytes.NewReader(msg))
+	path := f.Path
+	if path == "" {
+		path = "/mcp/" + f.Service
+	}
+	req, e := http.NewRequestWithContext(ctx, "POST", f.Origin+path, bytes.NewReader(msg))
 	if e != nil {
 		return invalid
 	}
@@ -125,6 +132,7 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 		obs["mcp"] = shape
 		obs["inputSchema"] = shape.MCPSchema()
 		obs["outputSchema"] = f.Projection.OutputSchema()
+		obs["path"] = f.Path
 		obs["system"] = f.System
 		obs["projection"] = f.Projection
 	}
@@ -132,7 +140,7 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 }
 func (f *Source) binding() string {
 	if f.Projection != nil {
-		return digest([]any{"mcp-v1", f.Origin, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token), f.System, f.Project, f.Projection})
+		return digest([]any{"mcp-v1", f.Origin, f.Path, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token), f.System, f.Project, f.Projection})
 	}
 	return digest([]string{f.Origin, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token)})
 }

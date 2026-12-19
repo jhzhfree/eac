@@ -98,7 +98,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if r.Contract != nil || r.MCP != nil {
 		info["receiptId"] = out.ReceiptID
 	} else {
-		info["ticketId"] = out.Receipt
+		out.recordTicket(info)
 	}
 	tag, err := a.DB.Exec(final, `WITH finished AS (
  UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='RUNNING' RETURNING id
@@ -205,57 +205,9 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 			out.Status = "SUCCESS"
 			return nil
 		}
-		items, e := f.readTickets(ctx, who, a.Accounts[g.Account].Project, in)
-		if e == denied {
-			return a.quarantine(ctx, r)
-		}
-		if e != nil {
-			out.Status = "FAILED"
-			return e
-		}
-		out.Items = items
-		out.Status = "SUCCESS"
-		return nil
+		return a.dispatchTicketSource(ctx, f, g, who, in, out, r)
 	}
-	requestID := out.ID
-
-	items, e := a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
-	// A single read retry must re-check both credential and grant after the first attempt.
-	if e == downstream && r.Operation == "list" && ctx.Err() == nil {
-		next, err := a.runtimeState(ctx)
-		if err != nil {
-			return unavailable
-		}
-		_, approved, _, allowed := next.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
-		if !allowed || approved != gid || !p.valid(next) {
-			return denied
-		}
-		items, e = a.routed(ctx, s, r, g.Account, who, r.Operation, requestID, in, check)
-	}
-	if e == unavailable && s.Systems[r.System].Zone != a.Backend.Zone {
-		return unavailable
-	}
-	if e != nil {
-		out.Status = "FAILED"
-		if e == downstream {
-			a.Cache.Incr(ctx, "failures")
-			a.Cache.Expire(ctx, "failures", 15*time.Second)
-			if r.Operation != "list" {
-				out.Status = "UNKNOWN"
-				return nil
-			}
-		}
-		return e
-	}
-	if failures > 0 {
-		a.Cache.Del(ctx, "failures")
-	}
-	out.Status = "SUCCESS"
-	out.Items = items
-	if r.Operation != "list" {
-		out.Receipt = items[0].ID
-	}
-	return nil
+	return a.dispatchTickets(ctx, s, p, key, gid, g, r, who, in, out, check, failures)
 }
 func (a *App) status(ctx context.Context, p Identity, id string) (Result, error) {
 	var x Result

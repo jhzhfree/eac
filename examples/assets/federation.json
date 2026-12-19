@@ -2,6 +2,7 @@
   "stock": {
     "origin": "https://inventory.example",
     "network": "10.42.0.0/16",
+    "path": "/mcp",
     "service": "inventory",
     "tool": "lookup",
     "system": "assets",
