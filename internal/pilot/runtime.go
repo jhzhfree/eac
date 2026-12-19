@@ -126,6 +126,8 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	circuit := "failures"
 	if r.Contract != nil {
 		circuit += ":rest:" + r.System
+	} else if r.MCP != nil {
+		circuit += ":mcp:" + r.Source
 	}
 	failures, err := a.Cache.Get(ctx, circuit).Int()
 	if (err != nil && !errors.Is(err, redis.Nil)) || failures >= 5 {
@@ -181,7 +183,21 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if f == nil || g.Account != f.Account {
 			return denied
 		}
+		track := func(err error) {
+			if r.MCP == nil {
+				return
+			}
+			if err == downstream || err == unavailable {
+				pipe := a.Cache.TxPipeline()
+				pipe.Incr(ctx, circuit)
+				pipe.Expire(ctx, circuit, 15*time.Second)
+				_, _ = pipe.Exec(ctx)
+			} else if err == nil && failures > 0 {
+				a.Cache.Del(ctx, circuit)
+			}
+		}
 		if e := a.verifySource(ctx, r); e != nil {
+			track(e)
 			return e
 		}
 		next, e := a.runtimeState(ctx)
@@ -194,6 +210,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		}
 		if r.MCP != nil {
 			rows, err := f.readRecords(ctx, who, in.args)
+			track(err)
 			if err == denied {
 				return a.quarantine(ctx, r)
 			}

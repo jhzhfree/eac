@@ -152,6 +152,17 @@ func TestBusinessMCP(t *testing.T) {
 		t.Fatal("schema")
 	}
 	const read = "/v1/call/inventory/lookup"
+	// A legacy ticket outage must not block an unrelated inventory source.
+	if err := a.Cache.Set(ctx, "failures", 5, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Cache.Del(ctx, "failures")
+	if err := a.Cache.Set(ctx, "failures:mcp:stock", 5, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Cache.Del(ctx, "failures:mcp:stock")
+	call(read, `{"code":"A"}`, 503)
+	a.Cache.Del(ctx, "failures:mcp:stock")
 	if !strings.Contains(call(read, `{"code":"A"}`, 200), "laptop") {
 		t.Fatal("projection")
 	}
