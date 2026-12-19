@@ -1,0 +1,235 @@
+## 371b7f7 default
+driver mask=0x1 services mask=0x1e
+revision=371b7f73ebfcfa63391ff6b8427b6dfe2f201395 pg=sha256:7a4a35fba84fbf010e1388d4807ed33b4d0ae96fb75486f97a5955de16eece97 cache=sha256:125e907f48192dc95cdb5ba4dcf8da5ddf10f59561001f7e3ada0c5ff53b33f1 rps=300 warm=300 steady=1800
+pool=8 catchup=raw
+2026/12/19 03:04:56 verified CPU mask 0x1e for /usr/local/bin/postgres
+2026/12/19 03:04:57 verified CPU mask 0x1e for /usr/local/bin/redis-server
+2026/12/19 03:05:06 verified CPU mask 0x1e for /bench
+2026/12/19 03:05:12 verified CPU mask 0x1e for /bench
+2026/12/19 03:05:18 verified CPU mask 0x1e for /bench
+2026/12/19 03:05:24 verified CPU mask 0x1e for /bench
+rolling_pace=1
+2026/12/19 03:05:31 verified CPU mask 0x1 for /bench
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=129
+    capacity_test.go:307: phase=0 requests=90000 elapsed=5m0.060409375s p95=77.890918ms p99=141.805443ms errors=map[]
+    capacity_test.go:310: platform p95=27.180382ms p99=79.707191ms
+    timing_test.go:107: pool p95=52.228µs p99=2.012056ms max=97.441681ms
+    timing_test.go:107: postgres p95=16.937456ms p99=49.734915ms max=177.403053ms
+    timing_test.go:107: redis p95=3.051024ms p99=8.309034ms max=117.558258ms
+    timing_test.go:107: issuer p95=4.047529ms p99=12.765174ms max=135.291348ms
+    timing_test.go:107: backend p95=23.44176ms p99=31.768541ms max=151.905306ms
+    timing_test.go:107: launch p95=13.01271ms p99=74.035132ms max=259.339302ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=4564
+    capacity_test.go:307: phase=1 requests=540000 elapsed=30m0.381259835s p95=134.763076ms p99=375.263637ms errors=map[]
+    capacity_test.go:310: platform p95=48.441602ms p99=112.602235ms
+    timing_test.go:107: pool p95=102.746µs p99=7.311625ms max=641.215797ms
+    timing_test.go:107: postgres p95=28.598222ms p99=69.255118ms max=795.278417ms
+    timing_test.go:107: redis p95=5.054594ms p99=16.732866ms max=304.127261ms
+    timing_test.go:107: issuer p95=6.86339ms p99=23.137561ms max=247.060892ms
+    timing_test.go:107: backend p95=25.658405ms p99=42.068921ms max=367.898753ms
+    timing_test.go:107: launch p95=57.263543ms p99=269.528354ms max=1.252779708s
+    capacity_test.go:336: verified 630000 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (2110.18s)
+--- PASS: TestSnapshotQueue (0.10s)
+
+## 3a1aada steady
+driver mask=0x1 services mask=0x1e
+checkpoint_completion_target=0.95
+checkpoint_timeout=900s
+fsync=on
+max_wal_size=4096MB
+shared_buffers=65536 x 8kB (normalized)
+synchronous_commit=on
+revision=3a1aada11bd763f8b1a52ae9b0cf653cbc123f20 pg=sha256:7a4a35fba84fbf010e1388d4807ed33b4d0ae96fb75486f97a5955de16eece97 cache=sha256:125e907f48192dc95cdb5ba4dcf8da5ddf10f59561001f7e3ada0c5ff53b33f1 rps=300 warm=300 steady=1800
+pool=8 catchup=raw
+2026/12/19 03:44:32 verified CPU mask 0x1e for /usr/local/bin/postgres
+2026/12/19 03:44:34 verified CPU mask 0x1e for /usr/local/bin/redis-server
+2026/12/19 03:44:49 verified CPU mask 0x1e for /bench
+2026/12/19 03:44:55 verified CPU mask 0x1e for /bench
+2026/12/19 03:45:00 verified CPU mask 0x1e for /bench
+2026/12/19 03:45:07 verified CPU mask 0x1e for /bench
+rolling_pace=1
+2026/12/19 03:45:17 verified CPU mask 0x1 for /bench
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=312
+    capacity_test.go:307: phase=0 requests=90000 elapsed=5m0.061455911s p95=105.545985ms p99=188.245527ms errors=map[]
+    capacity_test.go:310: platform p95=36.510403ms p99=97.759716ms
+    timing_test.go:107: pool p95=82.976µs p99=3.093764ms max=221.461363ms
+    timing_test.go:107: postgres p95=20.592118ms p99=58.661561ms max=309.007796ms
+    timing_test.go:107: redis p95=4.114127ms p99=12.414605ms max=125.818678ms
+    timing_test.go:107: issuer p95=5.503284ms p99=19.691855ms max=155.175905ms
+    timing_test.go:107: backend p95=24.238746ms p99=37.330276ms max=214.898728ms
+    timing_test.go:107: launch p95=36.156238ms p99=116.492462ms max=340.475957ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=1924
+    capacity_test.go:307: phase=1 requests=540000 elapsed=30m0.268413023s p95=104.053304ms p99=269.037152ms errors=map[]
+    capacity_test.go:310: platform p95=32.270743ms p99=93.851484ms
+    timing_test.go:107: pool p95=73.653µs p99=2.758894ms max=415.350911ms
+    timing_test.go:107: postgres p95=19.599599ms p99=57.789123ms max=445.458418ms
+    timing_test.go:107: redis p95=3.680629ms p99=10.297574ms max=186.967946ms
+    timing_test.go:107: issuer p95=4.799726ms p99=15.530614ms max=223.294417ms
+    timing_test.go:107: backend p95=24.060078ms p99=35.419655ms max=238.368415ms
+    timing_test.go:107: launch p95=35.057849ms p99=197.920171ms max=1.954286933s
+    capacity_test.go:336: verified 630000 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (2109.47s)
+--- PASS: TestSnapshotQueue (0.11s)
+
+## hosts smoke in development alongside other drills
+revision=371b7f73ebfcfa63391ff6b8427b6dfe2f201395
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=26
+    capacity_test.go:307: phase=0 requests=600 elapsed=2.02613992s p95=229.421681ms p99=261.040475ms errors=map[]
+    capacity_test.go:310: platform p95=85.497125ms p99=168.96198ms
+    timing_test.go:107: pool p95=2.040718ms p99=6.078925ms max=75.292486ms
+    timing_test.go:107: postgres p95=45.244893ms p99=97.671976ms max=164.86315ms
+    timing_test.go:107: redis p95=11.427315ms p99=19.169514ms max=58.988722ms
+    timing_test.go:107: issuer p95=11.899032ms p99=45.90867ms max=64.191237ms
+    timing_test.go:107: backend p95=32.746439ms p99=56.807851ms max=68.895423ms
+    timing_test.go:107: launch p95=107.927265ms p99=150.9313ms max=180.972657ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=94
+    capacity_test.go:307: phase=1 requests=3000 elapsed=10.166885979s p95=391.494187ms p99=472.650472ms errors=map[]
+    capacity_test.go:310: platform p95=115.18779ms p99=308.892641ms
+    timing_test.go:107: pool p95=1.472626ms p99=18.986301ms max=178.586497ms
+    timing_test.go:107: postgres p95=55.653491ms p99=166.722886ms max=355.321038ms
+    timing_test.go:107: redis p95=9.547697ms p99=42.912677ms max=107.848332ms
+    timing_test.go:107: issuer p95=14.157702ms p99=55.945757ms max=290.119339ms
+    timing_test.go:107: backend p95=31.84279ms p99=115.199114ms max=193.50143ms
+    timing_test.go:107: launch p95=324.656544ms p99=397.485601ms max=462.6712ms
+    capacity_test.go:314: platform p95 exceeds 100ms
+    capacity_test.go:336: verified 3600 successful reads with paired audit events
+--- FAIL: TestReplicaTraffic (14.80s)
+
+## hosts smoke isolated
+revision=371b7f73ebfcfa63391ff6b8427b6dfe2f201395
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=0
+    capacity_test.go:307: phase=0 requests=600 elapsed=2.026736513s p95=60.861213ms p99=73.053161ms errors=map[]
+    capacity_test.go:310: platform p95=26.747964ms p99=39.231804ms
+    timing_test.go:107: pool p95=99.569µs p99=2.331846ms max=5.955867ms
+    timing_test.go:107: postgres p95=20.934853ms p99=30.725309ms max=45.753463ms
+    timing_test.go:107: redis p95=2.791663ms p99=4.814082ms max=6.932172ms
+    timing_test.go:107: issuer p95=3.63626ms p99=9.719946ms max=14.462785ms
+    timing_test.go:107: backend p95=25.266659ms p99=36.04493ms max=48.595976ms
+    timing_test.go:107: launch p95=2.191701ms p99=7.647607ms max=15.602217ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=40
+    capacity_test.go:307: phase=1 requests=3000 elapsed=10.04262638s p95=121.96847ms p99=219.145471ms errors=map[]
+    capacity_test.go:310: platform p95=41.071816ms p99=152.642521ms
+    timing_test.go:107: pool p95=75.921µs p99=3.38408ms max=76.205701ms
+    timing_test.go:107: postgres p95=18.838868ms p99=53.826821ms max=163.270657ms
+    timing_test.go:107: redis p95=5.122258ms p99=21.544324ms max=103.763495ms
+    timing_test.go:107: issuer p95=8.682602ms p99=36.706019ms max=84.056279ms
+    timing_test.go:107: backend p95=25.586035ms p99=45.068971ms max=160.964884ms
+    timing_test.go:107: launch p95=36.486713ms p99=102.888216ms max=134.194087ms
+    capacity_test.go:336: verified 3600 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (14.85s)
+
+## hosts smoke steady
+revision=3a1aada11bd763f8b1a52ae9b0cf653cbc123f20
+checkpoint_completion_target=0.95
+checkpoint_timeout=15min
+fsync=on
+max_wal_size=4GB
+shared_buffers=512MB
+synchronous_commit=on
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=4
+    capacity_test.go:307: phase=0 requests=600 elapsed=2.034570214s p95=118.612177ms p99=182.047469ms errors=map[]
+    capacity_test.go:310: platform p95=47.112282ms p99=105.252897ms
+    timing_test.go:107: pool p95=656.746µs p99=4.883904ms max=42.841173ms
+    timing_test.go:107: postgres p95=25.244764ms p99=51.602846ms max=82.445604ms
+    timing_test.go:107: redis p95=5.816216ms p99=10.652017ms max=27.849741ms
+    timing_test.go:107: issuer p95=8.073993ms p99=40.463361ms max=54.736145ms
+    timing_test.go:107: backend p95=33.388109ms p99=58.219094ms max=73.156387ms
+    timing_test.go:107: launch p95=14.225189ms p99=34.852722ms max=59.726206ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=19
+    capacity_test.go:307: phase=1 requests=3000 elapsed=10.035999268s p95=124.377306ms p99=166.33201ms errors=map[]
+    capacity_test.go:310: platform p95=62.487839ms p99=106.186185ms
+    timing_test.go:107: pool p95=183.298µs p99=4.180155ms max=58.043902ms
+    timing_test.go:107: postgres p95=34.314423ms p99=69.941716ms max=111.349633ms
+    timing_test.go:107: redis p95=6.919551ms p99=21.910166ms max=68.924423ms
+    timing_test.go:107: issuer p95=9.762663ms p99=29.178009ms max=92.284724ms
+    timing_test.go:107: backend p95=28.779122ms p99=47.871612ms max=100.334359ms
+    timing_test.go:107: launch p95=33.853994ms p99=90.700837ms max=135.293451ms
+    capacity_test.go:336: verified 3600 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (14.84s)
+
+## distributed smoke steady
+driver mask=0x1 services mask=0x1e
+checkpoint_completion_target=0.95
+checkpoint_timeout=15min
+fsync=on
+max_wal_size=4GB
+shared_buffers=512MB
+synchronous_commit=on
+revision=3a1aada11bd763f8b1a52ae9b0cf653cbc123f20 pg=sha256:7a4a35fba84fbf010e1388d4807ed33b4d0ae96fb75486f97a5955de16eece97 cache=sha256:125e907f48192dc95cdb5ba4dcf8da5ddf10f59561001f7e3ada0c5ff53b33f1 rps=300 warm=2 steady=10
+pool=8 catchup=raw
+2026/12/19 04:22:36 verified CPU mask 0x1e for /usr/local/bin/postgres
+2026/12/19 04:22:38 verified CPU mask 0x1e for /usr/local/bin/redis-server
+2026/12/19 04:22:49 verified CPU mask 0x1e for /bench
+2026/12/19 04:22:53 verified CPU mask 0x1e for /bench
+2026/12/19 04:22:59 verified CPU mask 0x1e for /bench
+2026/12/19 04:23:05 verified CPU mask 0x1e for /bench
+rolling_pace=1
+2026/12/19 04:23:12 verified CPU mask 0x1 for /bench
+    capacity_test.go:223: phase=0 shared=false slot_limit=16
+    capacity_test.go:291: phase=0 active_limit_hits=0
+    capacity_test.go:307: phase=0 requests=600 elapsed=2.048779299s p95=97.042323ms p99=123.692815ms errors=map[]
+    capacity_test.go:310: platform p95=55.104958ms p99=78.696379ms
+    timing_test.go:107: pool p95=286.085µs p99=7.265495ms max=16.053278ms
+    timing_test.go:107: postgres p95=32.335784ms p99=49.55112ms max=81.637015ms
+    timing_test.go:107: redis p95=10.477134ms p99=18.074374ms max=27.916529ms
+    timing_test.go:107: issuer p95=11.902868ms p99=23.59418ms max=41.041467ms
+    timing_test.go:107: backend p95=26.87172ms p99=39.349154ms max=58.459618ms
+    timing_test.go:107: launch p95=5.260835ms p99=22.171218ms max=43.40863ms
+    capacity_test.go:223: phase=1 shared=false slot_limit=16
+    capacity_test.go:291: phase=1 active_limit_hits=63
+    capacity_test.go:307: phase=1 requests=3000 elapsed=10.022166774s p95=171.350337ms p99=246.746186ms errors=map[]
+    capacity_test.go:310: platform p95=66.343633ms p99=147.28162ms
+    timing_test.go:107: pool p95=811.922µs p99=9.668231ms max=52.833342ms
+    timing_test.go:107: postgres p95=30.513491ms p99=73.461055ms max=137.927992ms
+    timing_test.go:107: redis p95=7.337972ms p99=31.454056ms max=140.780321ms
+    timing_test.go:107: issuer p95=11.076729ms p99=36.820285ms max=95.611559ms
+    timing_test.go:107: backend p95=29.402662ms p99=66.488215ms max=130.664474ms
+    timing_test.go:107: launch p95=60.043922ms p99=143.182879ms max=231.528606ms
+    capacity_test.go:336: verified 3600 successful reads with paired audit events
+--- PASS: TestReplicaTraffic (14.83s)
+--- PASS: TestSnapshotQueue (0.11s)
+
+## PostgreSQL
+PASS fenced promotion, replay >= 0/3004350, revoked, receipt unique, epoch rotated, gate interval=1.80s
+
+## PostgreSQL final regression
+PASS fenced promotion, replay >= 0/3004388, revoked, receipt unique, epoch rotated, gate interval=1.14s
+
+## physical backup
+PASS verified physical backup, WAL archive, synchronous replication, fenced promotion and revocation watermark
+
+## Redis
+PASS cache fenced, replay rejected, fresh marker accepted in 1.46s
+
+## dual restore
+PASS append-only grants
+PASS independent archive, restore to staging and legal hold
+PASS invalid incident and wrong identity key rejected before business restore
+checkpoint_age_seconds=5.875
+PASS dual restore, revocation quarantine, single receipt, gate opened after 8s
+PASS altered backup rejected
+
+## cluster
+PASS three production replicas, TLS, restricted database role and missing credentials
+PASS issuer outage blocks three replicas, one alert
+
+## Casdoor
+--- PASS: TestCasdoor (0.14s)
+    --- PASS: TestCasdoor/valid (0.05s)
+    --- PASS: TestCasdoor/wrong-audience (0.05s)
+    --- PASS: TestCasdoor/wrong-secret (0.01s)
+--- PASS: TestMachineBinding (0.00s)
+
+## test key
+Signature Verified Successfully
