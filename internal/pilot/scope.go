@@ -61,6 +61,7 @@ func (a *App) filter(s *State, u Actor) {
 	for k, r := range s.Releases {
 		if r.System != scope {
 			delete(s.Releases, k)
+			delete(s.Drifts, k)
 		}
 	}
 	for k, id := range s.Active {

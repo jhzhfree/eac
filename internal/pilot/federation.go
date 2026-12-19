@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jhzhfree/eac/internal/contract"
 	"github.com/jhzhfree/eac/internal/ticket"
 	"io"
 	"net/http"
@@ -159,6 +160,9 @@ func (a *App) revision(m Manifest, x System) string {
 
 // Persist drift against this revision only. A new approval is required even if the upstream reverts.
 func (a *App) quarantine(ctx context.Context, r Release) error {
+	return a.isolate(ctx, r, nil, "federation")
+}
+func (a *App) isolate(ctx context.Context, r Release, next *contract.Spec, reason string) error {
 	tx, e := a.DB.Begin(ctx)
 	if e != nil {
 		return unavailable
@@ -172,6 +176,20 @@ func (a *App) quarantine(ctx context.Context, r Release) error {
 	if old.Status != "approved" && old.Status != "pending" {
 		return denied
 	}
+	detail := M{"source": r.Source, "key": r.key()}
+	if old.Remote != "" {
+		report := assess(s, old, next, reason)
+		var count int
+		if tx.QueryRow(ctx, `SELECT count(*) FROM calls WHERE revision=$1 AND status IN ('PENDING_APPROVAL','LEASED','QUEUED','DISPATCHING','UNKNOWN','RUNNING')`, old.ID).Scan(&count) != nil {
+			return unavailable
+		}
+		report.Impact.OpenCalls = &count
+		if s.Drifts == nil {
+			s.Drifts = map[string]changeReport{}
+		}
+		s.Drifts[r.ID] = report
+		detail["analysis"] = report
+	}
 	old.Status = "quarantined"
 	s.Releases[r.ID] = old
 	s.Version++
@@ -182,7 +200,8 @@ func (a *App) quarantine(ctx context.Context, r Release) error {
 	if r.Remote != "" {
 		action, source = "openapi.drift", r.Remote
 	}
-	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES('gateway',$1,$2,$3)", action, r.ID, M{"source": source, "key": r.key()}); e != nil || tx.Commit(ctx) != nil {
+	detail["source"] = source
+	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES('gateway',$1,$2,$3)", action, r.ID, detail); e != nil || tx.Commit(ctx) != nil {
 		return unavailable
 	}
 	return denied

@@ -125,7 +125,7 @@ type documentSnapshot struct {
 func (a *App) compareDocument(ctx context.Context, r Release, cache map[string]documentSnapshot) error {
 	d := a.sourceFor(r.Manifest)
 	if d == nil {
-		return a.quarantine(ctx, r)
+		return a.isolate(ctx, r, nil, "sourceChanged")
 	}
 	snap, ok := cache[r.Remote]
 	if !ok {
@@ -135,13 +135,24 @@ func (a *App) compareDocument(ctx context.Context, r Release, cache map[string]d
 	in := snap.in
 	if e := snap.err; e != nil {
 		if e == denied {
-			return a.quarantine(ctx, r)
+			return a.isolate(ctx, r, nil, "documentRejected")
 		}
 		return e
 	}
 	spec, e := contract.ImportBundle(in.Document, r.Tool, in.References)
-	if e != nil || digest(spec) != digest(r.Contract) {
-		return a.quarantine(ctx, r)
+	if e != nil {
+		reason := "invalidContract"
+		if ids, err := contract.Operations(in.Document); err == nil && !slices.Contains(ids, r.Tool) {
+			reason = "operationRemoved"
+		}
+		return a.isolate(ctx, r, nil, reason)
+	}
+	if digest(spec) != digest(r.Contract) {
+		diff := changeReport{Risk: "unchanged"}
+		diff.walk("", tree(r.Contract), tree(spec))
+		if diff.Total > 0 {
+			return a.isolate(ctx, r, spec, "contractChanged")
+		}
 	}
 	return nil
 }

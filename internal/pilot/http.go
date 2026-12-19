@@ -259,10 +259,20 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.filter(&s, u)
+		privileged := u.Role == "author" || u.Role == "operator" || u.Role == "reviewer" || u.Role == "auditor"
 		reviews := M{}
 		for id, rel := range s.Releases {
-			reviews[id] = a.review(s, rel)
+			review := a.review(s, rel)
+			if privileged {
+				if drift, ok := s.Drifts[id]; ok {
+					review["analysis"] = drift
+				} else if base := s.Releases[s.Active[rel.key()]]; base.Contract != nil && rel.Contract != nil && base.ID != id && (rel.Status == "pending" || rel.Status == "approved") {
+					review["analysis"] = assess(s, base, rel.Contract, "candidate")
+				}
+			}
+			reviews[id] = review
 		}
+		s.Drifts = nil
 		delegate := ""
 		if u.Role == "user" {
 			delegate = u.ID

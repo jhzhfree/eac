@@ -27,6 +27,7 @@ const StandardSchema = brokerSchema + `CREATE TABLE IF NOT EXISTS eac_rotation(
  ADD COLUMN IF NOT EXISTS reviewer text,
  ADD COLUMN IF NOT EXISTS result_data bytea,
  ADD COLUMN IF NOT EXISTS result_until timestamptz;
+ CREATE INDEX IF NOT EXISTS eac_open_revision ON calls(revision) WHERE status IN ('PENDING_APPROVAL','LEASED','QUEUED','DISPATCHING','UNKNOWN','RUNNING');
  CREATE INDEX IF NOT EXISTS eac_pending ON calls(status,due) WHERE status IN ('QUEUED','LEASED','PENDING_APPROVAL','DISPATCHING');
  CREATE INDEX IF NOT EXISTS eac_events_at ON events(at);`
 

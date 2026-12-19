@@ -87,6 +87,7 @@ func TestRemoteDrift(t *testing.T) {
 	d := a.documents["inventory"]
 	d.backend.Endpoint = srv.URL
 	d.backend.client.Transport = srv.Client().Transport
+	keyForAuthor := key
 	handler := a.Handler(t.TempDir())
 	submit := func(path string, version int, want int) {
 		t.Helper()
@@ -137,6 +138,9 @@ func TestRemoteDrift(t *testing.T) {
 			rel.Status = "approved"
 			after.Releases[key] = rel
 			after.Active[rel.key()] = key
+			if _, e = db.Exec(ctx, "INSERT INTO calls(id,revision,status) VALUES('waiting',$1,'PENDING_APPROVAL'),('done',$1,'SUCCESS')", key); e != nil {
+				t.Fatal(e)
+			}
 			if _, e = db.Exec(ctx, "UPDATE control SET data=$1", after); e != nil {
 				t.Fatal(e)
 			}
@@ -145,6 +149,21 @@ func TestRemoteDrift(t *testing.T) {
 			final, e := a.state(ctx)
 			if e != nil || final.live(final.Releases[key], "agent") || final.Releases[key].Status != "quarantined" {
 				t.Fatal("active drift")
+			}
+			report := final.Drifts[key]
+			if !report.Impact.Active || report.Impact.OpenCalls == nil || *report.Impact.OpenCalls != 1 || report.Total != 2 || report.Risk != "breaking" {
+				t.Fatal(report)
+			}
+			var logged string
+			if e = db.QueryRow(ctx, "SELECT detail->'analysis'->>'risk' FROM events WHERE action='openapi.drift' AND target=$1", key).Scan(&logged); e != nil || logged != report.Risk {
+				t.Fatal("audit", e)
+			}
+			req := httptest.NewRequest("GET", "/admin/v1/state", nil)
+			req.Header.Set("Authorization", "Bearer "+keyForAuthor)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"analysis":`) || strings.Contains(rec.Body.String(), `"drifts":`) {
+				t.Fatal("review", rec.Code)
 			}
 		}
 	}

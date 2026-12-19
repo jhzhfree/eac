@@ -47,6 +47,7 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
+	Drifts          map[string]changeReport   `json:"drifts,omitempty"`
 	Online          map[string]AccountBinding `json:"online,omitempty"`
 	PendingAccounts map[string]accountRequest `json:"pendingAccounts,omitempty"`
 	Retired         map[string][]string       `json:"retired,omitempty"`
