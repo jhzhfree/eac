@@ -128,6 +128,9 @@ func (f *Source) read(ctx context.Context, who, project string, in Input) ([]tic
 	return x.Items, nil
 }
 func (a *App) revision(m Manifest, x System) string {
+	if m.Remote != "" && (m.Contract == nil || a.sourceFor(m) == nil) {
+		return ""
+	}
 	if m.Contract != nil {
 		return a.restRevision(m, x)
 	}
@@ -175,7 +178,11 @@ func (a *App) quarantine(ctx context.Context, r Release) error {
 	if _, e = tx.Exec(ctx, "UPDATE control SET data=$1 WHERE id=1", s); e != nil {
 		return unavailable
 	}
-	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES('gateway','federation.drift',$1,$2)", r.ID, M{"source": r.Source, "key": r.key()}); e != nil || tx.Commit(ctx) != nil {
+	action, source := "federation.drift", r.Source
+	if r.Remote != "" {
+		action, source = "openapi.drift", r.Remote
+	}
+	if _, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES('gateway',$1,$2,$3)", action, r.ID, M{"source": source, "key": r.key()}); e != nil || tx.Commit(ctx) != nil {
 		return unavailable
 	}
 	return denied

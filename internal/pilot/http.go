@@ -303,7 +303,15 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			s.PendingAccounts = nil
 			s.Online = nil
 		}
-		write(w, 200, M{"rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+		documents := M{}
+		if u.Role == "author" {
+			for name, d := range a.documents {
+				if profiles[d.System] != nil {
+					documents[name] = d.System
+				}
+			}
+		}
+		write(w, 200, M{"documents": documents, "rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
 		if u.Role != "reviewer" || a.scope(u) != "" {
 			reject(denied)

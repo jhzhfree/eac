@@ -145,3 +145,6 @@ func (r *resolver) load(files map[string]string) error {
 	}
 	return nil
 }
+
+// SiblingName checks a bounded external model name.
+func SiblingName(name string) bool { return sibling.MatchString(name) }

@@ -7,6 +7,7 @@ import (
 	"github.com/jhzhfree/eac/internal/ticket"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -47,6 +48,7 @@ func inspect(v any, depth int) bool {
 }
 
 type importRequest struct {
+	Remote                       string
 	References                   map[string]string
 	Dynamic                      bool
 	Document                     json.RawMessage
@@ -112,17 +114,30 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if err != nil || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &in) != nil {
 		return nil, invalid
 	}
-	if len(in.Document) > 0 && in.Document[0] == '"' {
+	preview := r.URL.Path == "/admin/v1/imports/operations"
+	if in.Remote != "" {
+		d := a.documents[in.Remote]
+		scope := a.scope(u)
+		if d == nil || d.System != in.System || scope != "" && scope != in.System || len(in.Document) != 0 || in.References != nil || !preview && !slices.Contains(d.Operations, in.OperationID) {
+			return nil, denied
+		}
+		if e := d.fetch(r.Context(), &in); e != nil {
+			return nil, e
+		}
+	} else if len(in.Document) > 0 && in.Document[0] == '"' {
 		var source string
 		if json.Unmarshal(in.Document, &source) != nil {
 			return nil, invalid
 		}
 		in.Document = json.RawMessage(source)
 	}
-	if r.URL.Path == "/admin/v1/imports/operations" {
+	if preview {
 		ids, e := contract.Operations(in.Document)
 		if e != nil {
 			return nil, invalid
+		}
+		if in.Remote != "" {
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(a.documents[in.Remote].Operations, id) })
 		}
 		return M{"operations": ids}, nil
 	}
@@ -136,7 +151,11 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if profile := a.rest[m.System]; profile != nil && m.Contract != nil {
 		m.Operation = profile.operation(m.Contract)
 	}
-	return a.change(r.Context(), u, Command{Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest([]any{string(in.Document), in.References})})
+	if in.Remote != "" {
+		m.Remote = in.Remote
+		m.OriginPin = digest(a.documents[in.Remote])
+	}
+	return a.change(r.Context(), u, Command{imported: true, Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest([]any{string(in.Document), in.References})})
 }
 
 // Connector executes an already mapped, approved request in a trusted transport.

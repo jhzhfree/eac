@@ -115,6 +115,14 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	if !a.allowed(&s, u, c) {
 		return denied
 	}
+	if r := s.Releases[c.ID]; r.Remote != "" {
+		if publishing && r.Status != "approved" || !publishing && (r.Status != "pending" || r.Author == u.ID) {
+			return denied
+		}
+		if err := a.verifyDocument(ctx, r); err != nil {
+			return err
+		}
+	}
 	if publishing {
 		r := s.Releases[c.ID]
 		if r.Source == "" {

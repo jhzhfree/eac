@@ -25,6 +25,9 @@ type Device struct {
 	Credential                                                 iam.Credential
 }
 type Manifest struct {
+	Remote                                             string         `json:"remote,omitempty"`
+	OriginPin                                          string         `json:"originPin,omitempty"`
+	Replaces                                           string         `json:"replaces,omitempty"`
 	Contract                                           *contract.Spec `json:"contract,omitempty"`
 	System, Service, Tool, Description, Operation, Tag string
 	Source                                             string `json:"source,omitempty"`
@@ -61,6 +64,7 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
+	imported                                         bool
 	Binding                                          AccountBinding
 	probed                                           string
 	Policy                                           Policy
@@ -73,6 +77,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	documents                                       map[string]*documentSource
 	bao                                             *baoClient
 	CredentialDir                                   string
 	rest                                            map[string]*restProfile
@@ -286,6 +291,9 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		out["id"] = x.Code
 	case "candidate":
 		m := c.Manifest
+		if !c.imported && (m.Remote != "" || m.OriginPin != "" || m.Replaces != "") {
+			return nil, denied
+		}
 		for _, existing := range s.Releases {
 			if existing.Service == m.Service && existing.System != m.System {
 				return nil, denied
@@ -298,8 +306,15 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if h == "" {
 			return nil, invalid
 		}
-		if _, ok := s.Releases[h]; ok {
-			return nil, conflict
+		for prior, ok := s.Releases[h]; ok; prior, ok = s.Releases[h] {
+			if m.Remote == "" || prior.Status != "quarantined" {
+				return nil, conflict
+			}
+			m.Replaces = h
+			h = a.revision(m, s.Systems[m.System])
+			if h == "" {
+				return nil, invalid
+			}
 		}
 		s.Releases[h] = Release{m, h, u.ID, "pending"}
 		out["id"] = h

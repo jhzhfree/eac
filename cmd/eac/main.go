@@ -75,6 +75,9 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	if raw := os.Getenv("EAC_OPENAPI_SOURCES"); raw != "" && a.RegisterDocuments(raw) != nil {
+		log.Fatal("invalid OpenAPI sources")
+	}
 	if raw := os.Getenv("EAC_BAO"); raw != "" && a.RegisterBao(raw) != nil {
 		log.Fatal("invalid OpenBao configuration")
 	}

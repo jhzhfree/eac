@@ -113,6 +113,7 @@ func (a *App) RunMaintenance(ctx context.Context) {
 		if e != nil {
 			continue
 		}
+		a.scanDocuments(ctx, s)
 		for id, b := range s.Online {
 			if ctx.Err() != nil {
 				return
