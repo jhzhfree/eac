@@ -89,3 +89,43 @@ func TestBao(t *testing.T) {
 		t.Fatal("wrong project")
 	}
 }
+
+// TestBaoLive runs only inside tests/standard/bao.sh's disposable network.
+func TestBaoLive(t *testing.T) {
+	host := os.Getenv("EAC_TEST_BAO_HOST")
+	if host == "" {
+		t.Skip("requires isolated OpenBao fixture")
+	}
+	if !valid(host) {
+		t.Fatal("fixture hostname")
+	}
+	a := App{Backend: &Backend{Environment: "test", Zone: "local", Writes: true}}
+	if a.RegisterREST(assetProfile, `{"assetKey":"`+iam.ID()+`"}`) != nil {
+		t.Fatal("profile")
+	}
+	cfg, _ := json.Marshal(baoConfig{Endpoint: "https://" + host + ":8200", Network: os.Getenv("EAC_TEST_BAO_CIDR"), TokenFile: "/fixture/token", Mount: "secret", Roles: map[string]leaseRole{"reader": {System: "assets", Name: "service", Project: "ops", Auth: "bearer", Mount: "database", Field: "password", Endpoint: "https://assets.example"}}})
+	if err := a.RegisterBao(string(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	b := AccountBinding{System: "assets", Name: "service", Auth: "bearer", Project: "ops", Version: "bao:1"}
+	p := a.rest["assets"].bind(b)
+	first, e := a.resolve(t.Context(), p)
+	if e != nil {
+		t.Fatal("pinned KV", e)
+	}
+	next, n, e := a.bao.kv(t.Context(), p, true)
+	if e != nil || n != 2 || next.secret == first.secret {
+		t.Fatal("latest KV", e)
+	}
+	b.Version = "lease:reader"
+	for range 2 {
+		member, e := a.resolve(t.Context(), a.rest["assets"].bind(b))
+		if e != nil || len(member.secret) != 40 {
+			t.Fatal("issue", e)
+		}
+		member.finish()
+		if len(a.bao.slots) != 0 {
+			t.Fatal("revocation unconfirmed")
+		}
+	}
+}

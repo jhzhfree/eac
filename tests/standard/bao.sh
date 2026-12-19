@@ -1,0 +1,51 @@
+#!/bin/sh
+# Disposable OpenBao and PostgreSQL fixtures. No published ports or persistent volumes.
+set -eu
+umask 077
+dir=$(mktemp -d)
+cleanup() {
+    for id in ${bao:-} ${pg:-}; do docker stop -t 2 "$id" >/dev/null || true; done
+    if [ -n "${net:-}" ]; then docker network rm "$net" >/dev/null || true; fi
+    rm -f "$dir/test" "$dir/ca" "$dir/token"
+    rmdir "$dir"
+}
+trap cleanup EXIT
+CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/test" ./internal/pilot
+net=$(docker network create --internal "eac-bao-$$")
+pass=$(openssl rand -hex 32)
+openssl rand -hex 32 >"$dir/token"
+pg=$(docker run -d --rm --network "$net" --network-alias database -e POSTGRES_PASSWORD="$pass" postgres:17-alpine)
+bao=$(docker run -d --rm --network "$net" -e BAO_DEV_ROOT_TOKEN_ID="$(cat "$dir/token")" \
+    openbao/openbao:2.4.4@sha256:595c83b42614a4d2b044608e4593c05b019c5db25bc9c185d8fff3ac96c03ddd \
+    server -dev -dev-tls -dev-tls-cert-dir=/tmp -dev-listen-address=0.0.0.0:8200)
+cli() {
+    docker exec -i -e BAO_TOKEN="$(cat "$dir/token")" -e BAO_ADDR=https://127.0.0.1:8200 \
+        -e BAO_CACERT=/tmp/vault-ca.pem "$bao" bao "$@"
+}
+for i in $(seq 1 45); do
+    if cli status >/dev/null 2>&1 && docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 1
+done
+docker exec "$bao" cat /tmp/vault-ca.pem >"$dir/ca"
+cli secrets enable database
+cli write sys/policies/password/long policy=- <<'POLICY'
+length = 40
+rule "charset" {
+ charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+ min-chars = 1
+}
+POLICY
+cli write database/config/postgres plugin_name=postgresql-database-plugin allowed_roles=reader \
+    connection_url='postgresql://{{username}}:{{password}}@database:5432/postgres?sslmode=disable' \
+    username=postgres password="$pass" password_policy=long
+cli write database/roles/reader db_name=postgres default_ttl=2m max_ttl=5m \
+    creation_statements="CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';"
+for i in 1 2; do
+    cli kv put secret/test/local/assets/service system=assets name=service project=ops auth=bearer \
+        environment=test zone=local endpoint=https://assets.example secret="$(openssl rand -hex 32)" >/dev/null
+done
+docker run --rm --network "$net" -v "$dir:/fixture:ro" -e SSL_CERT_FILE=/fixture/ca \
+    -e EAC_TEST_BAO_HOST="$(docker inspect -f '{{.Config.Hostname}}' "$bao")" \
+    -e EAC_TEST_BAO_CIDR="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$net")" \
+    --entrypoint /fixture/test postgres:17-alpine -test.run '^TestBaoLive$' -test.v
+test "$(docker exec "$pg" psql -U postgres -Atc "SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname <> 'postgres'")" = 0
