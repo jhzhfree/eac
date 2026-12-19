@@ -37,6 +37,16 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/imports/operations"))
+                return route.fulfill({
+                    json: {
+                        operations: req
+                            .postDataJSON()
+                            .Document.includes("maintain")
+                            ? ["maintain"]
+                            : ["lookup", "enable"],
+                    },
+                });
             if (req.method() === "POST") commands.push(req.postDataJSON());
             return route.fulfill({ json: path.endsWith("state") ? state : {} });
         }
@@ -90,7 +100,7 @@ try {
         ),
     );
     await click("Standard tools");
-    await page.locator("input[type=file]").setInputFiles({
+    await page.locator("input[type=file]:not([multiple])").setInputFiles({
         name: "asset.json",
         mimeType: "application/json",
         buffer: doc,
@@ -100,14 +110,41 @@ try {
         .filter({ hasText: "lookup" })
         .selectOption("enable");
     await Promise.all([
-        page.waitForResponse("**/admin/v1/imports"),
+        page.waitForResponse("**/admin/v1/state*"),
         click("Stage import"),
     ]);
     assert.equal(commands[1].OperationID, "enable");
     assert.equal(commands[1].Document, doc.toString());
+    const upload = async (name, multiple) =>
+        page
+            .locator(
+                multiple
+                    ? "input[type=file][multiple]"
+                    : "input[type=file]:not([multiple])",
+            )
+            .setInputFiles({
+                name,
+                mimeType: "application/yaml",
+                buffer: read("examples/assets/" + name),
+            });
+    await page.locator('input[placeholder="operationId"]').waitFor();
+    await upload("combined.yaml", false);
+    await page.locator("select").filter({ hasText: "maintain" }).waitFor();
+    await upload("models.yaml", true);
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/imports"),
+        click("Stage import"),
+    ]);
+    assert.equal(commands.at(-1).OperationID, "maintain");
+    assert.match(commands.at(-1).References["models.yaml"], /allOf/);
     state.rest = JSON.parse(read("examples/assets/branch.json"));
     state.accounts = {
-        east: { system: "assets", project: "branch", write: true },
+        east: {
+            auth: "apiKey",
+            system: "assets",
+            project: "branch",
+            write: true,
+        },
     };
     await page.reload();
     await click("Releases");
@@ -133,6 +170,28 @@ try {
     ]);
     assert.equal(commands.at(-1).Action, "block");
     assert.equal(commands.at(-1).ID, "account/assets/east");
+    await click("Rotate");
+    await page.locator("#account-version").fill("a".repeat(64));
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Submit account for review"),
+    ]);
+    assert.equal(commands.at(-1).Action, "accountStage");
+    assert.equal(commands.at(-1).Binding.name, "east");
+    state.actor = { ID: "reviewer", Role: "reviewer" };
+    state.state.pendingAccounts = {
+        "account/assets/east": {
+            binding: commands.at(-1).Binding,
+            author: "operator",
+            connector: "v1",
+        },
+    };
+    await page.reload();
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Probe and approve"),
+    ]);
+    assert.equal(commands.at(-1).Action, "accountApprove");
     assert.deepEqual(errors, []);
     console.log("PASS: mobile authoring and operation selection");
 } finally {

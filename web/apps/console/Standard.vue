@@ -61,31 +61,32 @@ const target = ref({
   environment: "test",
 });
 const operationIds = ref<string[]>([]);
+let selection = 0;
+const references = ref<File[]>([]);
+function selectReferences(event: Event) {
+  references.value = Array.from((event.target as HTMLInputElement).files ?? []);
+}
 async function selectFile(event: Event) {
+  const seq = ++selection;
   const selected = (event.target as HTMLInputElement).files?.[0];
   file.value = undefined;
   operationIds.value = [];
   target.value.OperationID = "";
+  message.value = "";
   if (!selected) return;
-  if (selected.size > 30000) {
-    message.value = t("输入无效");
-    return;
-  }
   try {
-    const doc = JSON.parse(await selected.text()) as {
-      paths: Record<string, Record<string, { operationId?: string }>>;
-    };
-    const ids = Object.values(doc.paths).flatMap((methods) =>
-      Object.values(methods).flatMap((op) =>
-        op.operationId ? [op.operationId] : [],
-      ),
-    );
-    if (!ids.length || new Set(ids).size !== ids.length) throw Error();
-    operationIds.value = ids;
-    target.value.OperationID = ids.length === 1 ? (ids[0] ?? "") : "";
+    if (selected.size > 30000) throw Error();
+    const res = (await props.api("/admin/v1/imports/operations", {
+      Document: await selected.text(),
+    })) as { operations: string[] };
+    if (seq !== selection) return;
+    if (!Array.isArray(res.operations) || !res.operations.length) throw Error();
+    operationIds.value = res.operations;
+    target.value.OperationID =
+      res.operations.length === 1 ? (res.operations[0] ?? "") : "";
     file.value = selected;
   } catch {
-    message.value = t("输入无效");
+    if (seq === selection) message.value = t("输入无效");
   }
 }
 const file = ref<File>(),
@@ -205,13 +206,26 @@ function tools(mode: string) {
     const x = target.value;
     if (mode === "import") {
       if (!file.value || file.value.size > 30000) throw Error(t("输入无效"));
+      const docs = references.value;
+      if (
+        docs.length > 8 ||
+        docs.reduce((sum, d) => sum + d.size, 0) > 90000 ||
+        docs.some((d) => d.size > 30000) ||
+        new Set(docs.map((d) => d.name)).size !== docs.length
+      )
+        throw Error(t("输入无效"));
       const Document = await file.value.text();
+      const References = Object.fromEntries(
+        await Promise.all(docs.map(async (d) => [d.name, await d.text()])),
+      );
+
       output.value = await props.api("/admin/v1/imports", {
         System: x.System,
         Service: x.Service,
         OperationID: x.OperationID,
         Version: props.version,
         Document,
+        References,
       });
       emit("refresh");
       return;
@@ -400,7 +414,7 @@ function tools(mode: string) {
   </template>
   <template v-if="page === '标准工具'">
     <article>
-      <h2>OpenAPI 3 · JSON</h2>
+      <h2>OpenAPI 3 · JSON / YAML</h2>
       <form @submit.prevent>
         <input v-model="target.System" :placeholder="t('系统编号')" /><input
           v-model="target.Service"
@@ -416,7 +430,18 @@ function tools(mode: string) {
           placeholder="operationId"
         /><input v-model="target.Instance" :placeholder="t('实例 ID')" />
         <template v-if="actor.Role === 'author'"
-          ><input type="file" accept=".json" @change="selectFile" /><button
+          ><label
+            >{{ t("接口文档")
+            }}<input type="file" accept=".json,.yaml,.yml" @change="selectFile"
+          /></label>
+          <label
+            >{{ t("引用模型文件")
+            }}<input
+              type="file"
+              multiple
+              accept=".json,.yaml,.yml"
+              @change="selectReferences" /></label
+          ><button
             :disabled="!file || !target.OperationID"
             @click="tools('import')"
           >

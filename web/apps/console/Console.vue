@@ -4,12 +4,16 @@ import Standard from "./Standard.vue";
 import { computed, ref, onMounted } from "vue";
 type Index<T> = Record<string, T>;
 interface Shape {
+  oneOf?: Shape[];
+  anyOf?: Shape[];
   type: string;
   items?: Shape;
   properties?: Index<Shape>;
   required?: string[];
 }
 function sampleValue(node: Shape): unknown {
+  const branch = node.oneOf?.[0] ?? node.anyOf?.[0];
+  if (branch) return sampleValue(branch);
   if (node.type === "array" && node.items) return [sampleValue(node.items)];
   if (node.type === "object")
     return Object.fromEntries(
@@ -60,6 +64,41 @@ interface Grant {
   Deny: boolean;
   Expires: number;
 }
+interface AccountBinding {
+  system: string;
+  name: string;
+  auth: string;
+  project: string;
+  write: boolean;
+  version: string;
+}
+const accountDraft = ref<AccountBinding>({
+  system: "",
+  name: "",
+  auth: "bearer",
+  project: "",
+  write: false,
+  version: "",
+});
+function rotateAccount(name: string) {
+  const m = data.value?.accounts[name];
+  if (!m?.system || !m.auth) return;
+  accountDraft.value = {
+    system: m.system,
+    name,
+    auth: m.auth,
+    project: m.project,
+    write: m.write,
+    version: "",
+  };
+  document.getElementById("account-version")?.focus();
+}
+function stageAccount() {
+  const b = accountDraft.value;
+  command("accountStage", "account/" + b.system + "/" + b.name, {
+    Binding: { ...b },
+  });
+}
 interface Snapshot {
   reviews: Index<unknown>;
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
@@ -82,6 +121,12 @@ interface Snapshot {
   }>;
   connector: { Endpoint: string; Environment: string; Zone: string };
   state: {
+    online?: Index<AccountBinding>;
+    pendingAccounts?: Index<{
+      binding: AccountBinding;
+      author: string;
+      connector: string;
+    }>;
     Version: number;
     Policies: Record<string, unknown>;
     Systems: Index<{
@@ -413,9 +458,16 @@ async function run(task: () => Promise<void>) {
 }
 function command(Action: string, ID = "", fields: object = {}) {
   if (
-    ["block", "revoke", "rotate", "revokeKey", "activate", "grant"].includes(
-      Action,
-    ) &&
+    [
+      "accountApprove",
+      "accountReject",
+      "block",
+      "revoke",
+      "rotate",
+      "revokeKey",
+      "activate",
+      "grant",
+    ].includes(Action) &&
     !confirm(t("确认执行") + " " + Action + " · " + ID + "？")
   )
     return;
@@ -594,6 +646,92 @@ onMounted(() => {
             <code>{{ p.revision }}</code>
             <p v-for="(_, path) in p.routes">{{ path }}</p>
           </details>
+          <form
+            v-if="role === 'operator' && Object.keys(data.rest ?? {}).length"
+            id="account-stage"
+            @submit.prevent="stageAccount"
+          >
+            <h3>{{ t("在线登记与轮换") }}</h3>
+            <select
+              v-model="accountDraft.system"
+              required
+              :aria-label="t('关联系统')"
+            >
+              <option value="">{{ t("关联系统") }}</option>
+              <option
+                v-for="name in Object.keys(data.rest).filter(
+                  (k) => s?.Systems[k],
+                )"
+                :key="name"
+              >
+                {{ name }}
+              </option>
+            </select>
+            <input
+              v-model.trim="accountDraft.name"
+              required
+              pattern="[A-Za-z0-9_\-]{1,64}"
+              :placeholder="t('业务账号')"
+            />
+            <input
+              v-model.trim="accountDraft.project"
+              required
+              pattern="[A-Za-z0-9_\-]{1,64}"
+              :placeholder="t('授权项目')"
+            />
+            <select v-model="accountDraft.auth">
+              <option value="bearer">Bearer</option>
+              <option value="apiKey">API Key</option>
+            </select>
+            <label
+              ><input type="checkbox" v-model="accountDraft.write" />{{
+                t("允许写入")
+              }}</label
+            >
+            <input
+              required
+              id="account-version"
+              v-model.trim="accountDraft.version"
+              pattern="[a-f0-9]{64}"
+              maxlength="64"
+              autocomplete="off"
+              :placeholder="t('凭据文件 SHA-256')"
+            />
+            <small>{{ t("仅提交凭据文件摘要，请勿输入密钥。") }}</small>
+            <input
+              required
+              v-model="reason"
+              maxlength="160"
+              :placeholder="t('操作原因')"
+            />
+            <button :disabled="busy">{{ t("提交账号审核") }}</button>
+          </form>
+          <section v-for="(change, id) in s.pendingAccounts" :key="id">
+            <h3>{{ t("待审核") }} · {{ id }} · {{ change.author }}</h3>
+            <pre>{{ JSON.stringify(change.binding, null, 2) }}</pre>
+            <code>{{ change.connector }}</code>
+            <template
+              v-if="role === 'reviewer' && change.author !== data.actor.ID"
+            >
+              <input
+                v-model="reason"
+                maxlength="160"
+                :placeholder="t('操作原因')"
+              />
+              <button
+                :disabled="busy || !reason.trim()"
+                @click="command('accountApprove', id)"
+              >
+                {{ t("探测并批准") }}
+              </button>
+              <button
+                :disabled="busy || !reason.trim()"
+                @click="command('accountReject', id)"
+              >
+                {{ t("拒绝") }}
+              </button>
+            </template>
+          </section>
           <p v-for="(a, id) in data.accounts">
             {{ a.system }} {{ id }} / {{ a.project }} {{ a.auth }} ·
             {{
@@ -615,6 +753,18 @@ onMounted(() => {
             >
               {{ a.blocked ? t("恢复") : t("停用") }}
             </button>
+            <button
+              v-if="
+                role === 'operator' && a.system && !a.disabled && !a.blocked
+              "
+              @click="rotateAccount(id)"
+            >
+              {{ t("轮换") }}
+            </button>
+            <code
+              v-if="a.system && s.online?.['account/' + a.system + '/' + id]"
+              >{{ s.online["account/" + a.system + "/" + id]?.version }}</code
+            >
           </p>
         </article>
       </template>

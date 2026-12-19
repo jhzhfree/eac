@@ -1,6 +1,15 @@
 import { ref } from "vue";
 export const english = ref(localStorage.getItem("locale") === "en");
 const labels: Record<string, string> = {
+  在线登记与轮换: "Register or rotate an account",
+  授权项目: "Approved project",
+  "凭据文件 SHA-256": "Credential file SHA-256",
+  "仅提交凭据文件摘要，请勿输入密钥。":
+    "Submit the file digest only. Never enter a secret.",
+  提交账号审核: "Submit account for review",
+  探测并批准: "Probe and approve",
+  接口文档: "API document",
+  引用模型文件: "Referenced model files",
   选择操作: "Select operation",
   业务连接器: "Business connectors",
   已批准路由: "Approved route",
