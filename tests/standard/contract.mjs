@@ -42,6 +42,22 @@ try {
         const req = route.request(),
             path = new URL(req.url()).pathname;
         if (path.startsWith("/admin/")) {
+            if (path.endsWith("/sandbox")) {
+                assert.deepEqual(req.postDataJSON(), {
+                    Profile: "sandbox",
+                    Revision: "stock",
+                    Input: { code: "FA" },
+                    Response: { assets: [] },
+                });
+                return route.fulfill({
+                    json: {
+                        revision: "stock",
+                        responseChecked: true,
+                        outbound: false,
+                        records: [],
+                    },
+                });
+            }
             if (path.endsWith("/silences")) {
                 if (req.method() === "POST") {
                     const change = req.postDataJSON();
@@ -411,6 +427,36 @@ try {
     await page.getByText("Open calls at isolation 5").waitFor();
     await page.getByText("Field changes · 1 / 1").click();
     await page.getByText("/outputs/label", { exact: true }).waitFor();
+    state.state.Releases.stock = {
+        ID: "stock",
+        System: "assets",
+        Service: "inventory",
+        Tool: "stock",
+        Operation: "list",
+        Status: "pending",
+        source: "stock",
+        mcp: {
+            type: "object",
+            properties: { code: { type: "string" } },
+            required: ["code"],
+        },
+    };
+    state.reviews.stock = {};
+    await page.reload();
+    await click("Releases");
+    await page
+        .getByText("Review contract, target and revision diff")
+        .last()
+        .click();
+    await page.getByLabel("Mock arguments").last().fill('{"code":"FA"}');
+    await page
+        .getByLabel("Mock response JSON (optional)")
+        .last()
+        .fill('{"assets":[]}');
+    await click("Run sandbox");
+    await page.getByText("Input and mock response validated offline").waitFor();
+    delete state.state.Releases.stock;
+    delete state.reviews.stock;
     const rules = {
         minimum: "low",
         canary: "medium",

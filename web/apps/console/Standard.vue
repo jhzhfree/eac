@@ -11,7 +11,7 @@ const props = defineProps<{
   reason: string;
   version: number;
 }>();
-const emit = defineEmits<{ refresh: [] }>();
+const emit = defineEmits<{ refresh: []; releases: [] }>();
 type Job = {
   id: string;
   owner: string;
@@ -302,14 +302,6 @@ function tools(mode: string) {
       emit("refresh");
       return;
     }
-    if (mode === "sandbox") {
-      output.value = await props.api("/admin/v1/sandbox", {
-        Profile: "sandbox",
-        Operation: "list",
-        Input: {},
-      });
-      return;
-    }
     if (mode === "preview") {
       output.value = await props.api("/admin/v1/preview", {
         ID: x.Service + "/" + x.OperationID,
@@ -376,8 +368,8 @@ function tools(mode: string) {
     <form @submit.prevent="perform(load)">
       <input
         v-model="query"
-        :placeholder="t('工单进度')"
-        :aria-label="t('工单进度')"
+        :placeholder="t('业务调用进度')"
+        :aria-label="t('业务调用进度')"
       />
       <label
         ><input type="checkbox" v-model="pending" />{{ t("仅看待审批") }}</label
@@ -553,7 +545,13 @@ function tools(mode: string) {
             {{ t("生成导入候选") }}
           </button></template
         >
-        <button @click="tools('sandbox')">{{ t("沙箱试调") }}</button>
+        <button
+          type="button"
+          v-if="['author', 'reviewer'].includes(actor.Role)"
+          @click="emit('releases')"
+        >
+          {{ t("前往能力发布试调修订") }}
+        </button>
         <button
           v-if="['operator', 'reviewer'].includes(actor.Role)"
           @click="tools('preview')"

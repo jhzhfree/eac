@@ -44,6 +44,7 @@ interface Contract {
   outputs: Index<unknown>;
 }
 interface Release {
+  mcp?: Shape;
   remote?: string;
   contract?: Contract;
   Tag?: string;
@@ -124,6 +125,8 @@ interface Snapshot {
   metrics: Index<number>;
   accounts: Index<{
     project: string;
+    account?: string;
+    source?: string;
     write: boolean;
     disabled?: boolean;
     blocked?: boolean;
@@ -330,6 +333,8 @@ function inspectSource(source: string, apply = false) {
     )
       throw Error(t("数据格式错误"));
     if (apply && manifest.value.source === source) {
+      if ("system" in res && res.system !== manifest.value.System)
+        throw Error(t("联邦来源与业务系统不匹配"));
       manifest.value.pin = res.pin;
       manifest.value.Operation = "list";
     }
@@ -357,6 +362,8 @@ const manifest = ref({
 const profile = computed(() => data.value?.rest?.[manifest.value.System]);
 const mapping = ref("");
 const route = ref("");
+const responses = ref<Index<string>>({});
+const simulations = ref<Index<unknown>>({});
 const samples = ref<Index<string>>({});
 function chooseRoute() {
   const [method, path] = route.value.split(" ");
@@ -404,7 +411,7 @@ function revise(r: Release) {
   document.getElementById("candidate")?.scrollIntoView();
 }
 function submitCandidate() {
-  if (!profile.value) {
+  if (!profile.value || manifest.value.source) {
     command("candidate", "", { Manifest: manifest.value });
     return;
   }
@@ -428,6 +435,7 @@ function submitCandidate() {
   }
 }
 function example(r: Release) {
+  if (r.mcp) return sampleValue(r.mcp);
   if (!r.contract)
     return r.Operation === "list"
       ? { page: 0 }
@@ -514,9 +522,16 @@ async function request(path: string, body?: unknown): Promise<unknown> {
 }
 const availableAccounts = computed(() => {
   const rel = s.value?.Releases[grant.value.Release];
+  if (rel?.mcp)
+    return Object.values(data.value?.accounts ?? {})
+      .filter(
+        (a) => a.source === rel.source && a.system === rel.System && a.account,
+      )
+      .map((a) => a.account!);
   return Object.entries(data.value?.accounts ?? {})
     .filter(
       ([, a]) =>
+        !a.source &&
         !a.disabled &&
         !a.blocked &&
         (rel?.contract
@@ -527,13 +542,38 @@ const availableAccounts = computed(() => {
 });
 function testRelease(r: Release) {
   run(async () => {
+    delete simulations.value[r.ID];
     let Input: unknown = example(r);
-    if (r.contract && samples.value[r.ID]) {
+    if ((r.contract || r.mcp) && samples.value[r.ID]) {
       try {
         Input = JSON.parse(samples.value[r.ID] ?? "");
       } catch {
         throw Error(t("输入无效"));
       }
+    }
+    if (r.contract || r.mcp) {
+      let Response: unknown;
+      try {
+        if (responses.value[r.ID]?.trim())
+          Response = JSON.parse(responses.value[r.ID]!);
+      } catch {
+        throw Error(t("输入无效"));
+      }
+      const report = (await request("/admin/v1/sandbox", {
+        Profile: "sandbox",
+        Revision: r.ID,
+        Input,
+        Response,
+      })) as { responseChecked: boolean; outbound: boolean; revision: string };
+      if (report.outbound !== false || report.revision !== r.ID)
+        throw Error(t("数据格式错误"));
+      simulations.value[r.ID] = report;
+      note.value = t(
+        report.responseChecked
+          ? "输入与模拟响应校验通过，未出站"
+          : "输入校验通过，尚未校验响应",
+      );
+      return;
     }
     const report = await request("/admin/v1/validate", { ID: r.ID, Input });
     note.value =
@@ -925,7 +965,8 @@ onMounted(() => {
             </template>
           </section>
           <p v-for="(a, id) in data.accounts">
-            {{ a.system }} {{ id }} / {{ a.project }} {{ a.auth }} ·
+            {{ a.system }} {{ id }} {{ a.account }} / {{ a.project }}
+            {{ a.auth }} ·
             {{
               a.disabled || a.blocked
                 ? t("已停用")
@@ -934,20 +975,26 @@ onMounted(() => {
                   : t("只读")
             }}
             <button
-              v-if="role === 'reviewer' && !a.disabled && !a.blocked"
+              v-if="
+                role === 'reviewer' && !a.source && !a.disabled && !a.blocked
+              "
               @click="probe(id)"
             >
               {{ t("只读探测") }}
             </button>
             <button
-              v-if="role === 'operator' && a.system && !a.disabled"
+              v-if="role === 'operator' && !a.source && a.system && !a.disabled"
               @click="toggle('account/' + a.system + '/' + id)"
             >
               {{ a.blocked ? t("恢复") : t("停用") }}
             </button>
             <button
               v-if="
-                role === 'operator' && a.system && !a.disabled && !a.blocked
+                role === 'operator' &&
+                !a.source &&
+                a.system &&
+                !a.disabled &&
+                !a.blocked
               "
               @click="rotateAccount(id)"
             >
@@ -1121,7 +1168,7 @@ onMounted(() => {
             :placeholder="t('工具描述')"
             required
           /><input v-model="manifest.Tag" :placeholder="t('标签')" />
-          <section class="mapping" v-if="profile">
+          <section class="mapping" v-if="profile && !manifest.source">
             <label
               >{{ t("已批准路由")
               }}<select required v-model="route" @change="chooseRoute">
@@ -1141,7 +1188,7 @@ onMounted(() => {
             ></textarea>
             <small>{{ t("只填写业务字段，主体与项目由平台注入。") }}</small>
           </section>
-          <label v-else
+          <label
             >{{ t("上游别名（可选）")
             }}<input
               v-model.trim="manifest.source"
@@ -1199,18 +1246,36 @@ onMounted(() => {
               {{ t("复制为新修订") }}
             </button>
             <textarea
-              v-if="r.contract && (role === 'author' || role === 'reviewer')"
+              v-if="
+                (r.contract || r.mcp) &&
+                (role === 'author' || role === 'reviewer')
+              "
+              @input="delete simulations[r.ID]"
               v-model="samples[r.ID]"
               :placeholder="JSON.stringify(example(r))"
               :aria-label="t('模拟参数')"
               rows="3"
             ></textarea>
-            <button
-              v-if="role === 'author' || role === 'reviewer'"
-              @click="testRelease(r)"
-            >
-              {{ t("模拟测试") }}
-            </button>
+            <template v-if="role === 'author' || role === 'reviewer'">
+              <template v-if="r.contract || r.mcp">
+                <p>{{ t("仅使用模拟数据，请勿填写凭据") }}</p>
+                <code>test-instance · sandbox · sandbox-request</code>
+                <label
+                  >{{ t("模拟响应 JSON（选填）") }}
+                  <textarea
+                    rows="4"
+                    v-model="responses[r.ID]"
+                    @input="delete simulations[r.ID]"
+                  ></textarea>
+                </label>
+              </template>
+              <button :disabled="busy" @click="testRelease(r)">
+                {{ t(r.contract || r.mcp ? "沙箱试调" : "模拟测试") }}
+              </button>
+              <pre v-if="simulations[r.ID]">{{
+                JSON.stringify(simulations[r.ID], null, 2)
+              }}</pre>
+            </template>
           </details>
           <template v-if="role === 'reviewer' && r.Status === 'pending'"
             ><button @click="command('approve', r.ID)">{{ t("批准") }}</button>
@@ -1473,6 +1538,7 @@ onMounted(() => {
         :api="request"
         :reason="reason"
         :version="s.Version"
+        @releases="page = '能力发布'"
         @refresh="run(load)"
       /></main
   ></template>
