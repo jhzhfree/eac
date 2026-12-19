@@ -126,3 +126,7 @@ dual-recovery-test:
 	mkdir -p .pilot
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
 	python3 -B tests/production/dual.py
+
+.PHONY: cache-switch-test cache-switch-hosts
+cache-switch-test cache-switch-hosts:
+	python3 -B tests/production/cache_switch.py $(if $(filter cache-switch-hosts,$@),--remote)

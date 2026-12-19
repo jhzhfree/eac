@@ -1,0 +1,50 @@
+"""Fence a disposable Redis primary and check a replicated replay marker."""
+import argparse
+import time
+
+from lab import Lab, REDIS, require
+from switchover import fence
+
+
+def redis(lab, role, commands):
+    return lab.docker(role, "exec", "-i", lab.ids[role], "redis-cli", "--raw", "-e",
+                      data=commands + "\n")
+
+
+def promote(lab):
+    fence(lab, "cache")
+    require(redis(lab, "replica", "GET proof:fixture") == "1", "unconfirmed replay marker")
+    require(redis(lab, "replica", "REPLICAOF NO ONE") == "OK", "replica promotion failed")
+    require(redis(lab, "replica", "SET proof:fixture duplicate NX EX 120") == "",
+            "replay accepted")
+    require(redis(lab, "replica", "SET proof:fresh 1 NX EX 120") == "OK", "new proof rejected")
+
+
+def drill(remote: bool):
+    with Lab(["cache", "replica"], remote) as lab:
+        lab.network()
+        for role in lab.hosts:
+            lab.start(role, REDIS, "-ec", """
+              exec redis-server --requirepass "$REDISCLI_AUTH" --masterauth "$REDISCLI_AUTH" \
+               --appendonly yes --maxmemory-policy noeviction "$@"
+            """, "sh", *(["--replicaof", "cache", "6379"] if role == "replica" else []),
+                      options=["--entrypoint", "sh", "--user", "redis"],
+                      env={"REDISCLI_AUTH": lab.password})
+        for _ in range(40):
+            if "master_link_status:up" in redis(lab, "replica", "INFO replication"):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("cache replica did not synchronize")
+        # WAIT is connection-specific. Both commands must use one client.
+        require(redis(lab, "cache", "SET proof:fixture 1 NX EX 120\nWAIT 1 5000") == "OK\n1",
+                "missing replica acknowledgement")
+        start = time.monotonic()
+        promote(lab)
+        print(f"PASS cache fenced, replay rejected, fresh marker accepted in {time.monotonic()-start:.2f}s")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--remote", action="store_true")
+    drill(parser.parse_args().remote)

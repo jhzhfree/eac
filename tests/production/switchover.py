@@ -6,11 +6,11 @@ import time
 from lab import Lab, POSTGRES, RUNNER, require
 
 
-def fence(lab: Lab):
+def fence(lab: Lab, role: str = "db"):
     # A timeout or an unreachable daemon is not proof of isolation.
-    old = lab.ids["db"]
-    lab.docker("db", "stop", "-t", "20", old)
-    state = lab.docker("db", "inspect", "--format",
+    old = lab.ids[role]
+    lab.docker(role, "stop", "-t", "20", old)
+    state = lab.docker(role, "inspect", "--format",
                        "{{.State.Status}} {{.State.ExitCode}} {{.State.Pid}} {{.HostConfig.RestartPolicy.Name}}", old)
     require(state == "exited 0 0 no", "unconfirmed primary fence")
 

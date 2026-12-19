@@ -28,3 +28,10 @@ class LabTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 handover(lab, "0/100")
             self.assertNotIn("pg_promote", str(lab.sql.call_args_list))
+
+    def test_missing_replay_denies_promotion(self):
+        from cache_switch import promote
+        with patch("cache_switch.fence"), patch("cache_switch.redis", return_value="") as client:
+            with self.assertRaisesRegex(RuntimeError, "replay"):
+                promote(Mock())
+            self.assertEqual(client.call_count, 1)
