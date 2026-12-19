@@ -105,3 +105,13 @@ func TestDBLease(t *testing.T) {
 		t.Fatal(n, e)
 	}
 }
+
+func TestStrictQueueMode(t *testing.T) {
+	for _, mode := range []string{"", "file"} {
+		t.Setenv("EAC_LEASE_MODE", mode)
+		t.Setenv("EAC_LEASE_STRICT_SYNC", "true")
+		if _, e := new(App).ConfigureLeaseQueue(); e != invalid {
+			t.Fatal("strict queue silently fell back", mode)
+		}
+	}
+}

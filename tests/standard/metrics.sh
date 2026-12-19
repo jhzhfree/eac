@@ -22,7 +22,7 @@ prom() {
     docker run --rm --network "$net" --user "$(id -u):$(id -g)" \
         -v "$PWD/deploy/monitoring:/etc/prometheus:ro" -v "$dir:/run/eac/metrics:ro" "$@"
 }
-prom --entrypoint /bin/promtool "$image" check config /etc/prometheus/prometheus.yml
+prom -v "$PWD/deploy/monitoring/targets:/etc/eac-alerts:ro" --entrypoint /bin/promtool "$image" check config /etc/prometheus/prometheus.yml
 am=$(awk '/image: prom\/alertmanager:/{print $2}' deploy/compose/alerts.yaml)
 openssl rand -hex 32 >"$dir/alerts/token"
 echo http://eac:8080/slack >"$dir/alerts/slack-url"

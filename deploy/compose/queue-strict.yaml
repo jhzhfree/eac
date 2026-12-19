@@ -1,0 +1,16 @@
+# Add after both PostgreSQL-backed OpenBao overlays. Each endpoint
+# must already be part of the same strictly synchronous HA cluster.
+services:
+  eac:
+    networks: [queueha]
+    environment:
+      DATABASE_URL: ${EAC_HA_DATABASE_URL:?set migrated HA database URL}
+      EAC_LEASE_STRICT_SYNC: "true"
+  worker:
+    networks: [queueha]
+    environment:
+      EAC_LEASE_STRICT_SYNC: "true"
+networks:
+  queueha:
+    external: true
+    name: ${EAC_QUEUE_NETWORK:-eac-queue_default}

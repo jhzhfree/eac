@@ -32,7 +32,12 @@ type dbQueue struct {
 func (a *App) ConfigureLeaseQueue() (func(), error) {
 	dir, key, replica := os.Getenv("EAC_LEASE_DIR"), os.Getenv("EAC_LEASE_KEY_FILE"), os.Getenv("EAC_LEASE_REPLICA")
 	noop := func() {}
-	switch os.Getenv("EAC_LEASE_MODE") {
+	strict := os.Getenv("EAC_LEASE_STRICT_SYNC")
+	mode := os.Getenv("EAC_LEASE_MODE")
+	if strict != "" && strict != "true" && strict != "false" || strict == "true" && mode != "postgres" {
+		return noop, invalid
+	}
+	switch mode {
 	case "", "file":
 		return noop, a.OpenReplicaQueue(dir, key, replica)
 	case "postgres":
@@ -72,10 +77,6 @@ func (a *App) ConfigureLeaseQueue() (func(), error) {
 	}
 	// Keep the control pool free while the queue fails over. Validate both
 	// newly dialed hosts and idle connections that may have been demoted.
-	strict := os.Getenv("EAC_LEASE_STRICT_SYNC")
-	if strict != "" && strict != "true" && strict != "false" {
-		return noop, invalid
-	}
 	if strict == "true" {
 		cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "remote_apply"
 	}
