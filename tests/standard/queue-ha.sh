@@ -45,12 +45,31 @@ wait_for_commit() {
     exit 1
 }
 wait_for_commit queue-a
-# Lose one DCS voter before the primary. Patroni must retain quorum.
-compose kill -s SIGKILL dcs3
-compose kill -s SIGKILL queue-a
-wait_for_commit successor
-echo "PASS: new primary acknowledged the write before old primary restarted"
-compose start dcs3 queue-a
+if [ "${EAC_TEST_PARTITION:-}" = 1 ]; then
+    # Keep the postmaster and Patroni alive. Cut only this disposable
+    # primary's link to peers, clients and the DCS.
+    isolated=$(compose ps -q queue-a)
+    docker network disconnect "${project}_default" "$isolated"
+    wait_for_commit successor
+    for round in 1 2 3; do
+        docker exec "$isolated" sh -ec '
+            if pg_isready -h /tmp -q; then
+                test "$(psql -h /tmp -Atc "SELECT pg_is_in_recovery()")" = t
+            fi
+            test "$(curl -s -o /dev/null --max-time 5 -w "%{http_code}" localhost:8008/primary)" = 503
+        '
+        sleep 2
+    done
+    echo "PASS: majority committed while isolated leader was fenced"
+    docker network connect --alias queue-a "${project}_default" "$isolated"
+else
+    # Lose one DCS voter before the primary. Patroni must retain quorum.
+    compose kill -s SIGKILL dcs3
+    compose kill -s SIGKILL queue-a
+    wait_for_commit successor
+    echo "PASS: new primary acknowledged the write before old primary restarted"
+    compose start dcs3 queue-a
+fi
 status=$(docker wait "$watcher")
 docker logs "$watcher"
 test "$status" = 0
@@ -61,6 +80,8 @@ for node in queue-a queue-b queue-c; do
     test "$(compose exec -T "$node" psql -h /tmp -Atc 'SELECT count(*) FROM eac_lease')" = 3
 done
 echo "PASS: synchronous replica caught up after automatic failback"
+
+if [ "${EAC_TEST_PARTITION:-}" = 1 ]; then exit 0; fi
 
 # Stop both followers and verify a lone primary cannot confirm the write.
 compose kill -s SIGKILL queue-b queue-c

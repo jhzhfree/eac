@@ -1,7 +1,9 @@
 """Policy checks without a running cluster."""
 import unittest
 
-from failback import ready
+from unittest.mock import patch
+
+from failback import reachable, ready
 
 
 class FailbackTest(unittest.TestCase):
@@ -9,6 +11,20 @@ class FailbackTest(unittest.TestCase):
         self.replica = dict(name="a", state="streaming", role="sync_standby", lag=0, timeline=3)
         self.primary = dict(name="b", state="running", role="leader", timeline=3)
         self.cluster = {"members": [self.primary, self.replica]}
+
+    @patch("failback.client.open")
+    def test_direct_roles(self, request):
+        response = request.return_value.__enter__.return_value
+        response.status = 200
+        self.assertTrue(reachable({"a", "b", "c"}, "b"))
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         ["http://a:8008/synchronous", "http://b:8008/primary",
+                          "http://c:8008/synchronous"])
+        response.status = 503
+        self.assertFalse(reachable({"a", "b", "c"}, "b"))
+        request.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            reachable({"a", "b", "c"}, "b")
 
     def test_stable(self):
         self.assertTrue(ready(self.cluster, "a", "b"))

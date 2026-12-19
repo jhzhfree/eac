@@ -48,12 +48,14 @@ func TestQueueElection(t *testing.T) {
 			}
 			var count int
 			var host string
-			e = q.db.QueryRow(ctx, `SELECT host(inet_server_addr()),count(*) FROM eac_lease WHERE scope=$1`, q.scope).Scan(&host, &count)
+			limit, stop := context.WithTimeout(ctx, 5*time.Second)
+			e = q.db.QueryRow(limit, `SELECT host(inet_server_addr()),count(*) FROM eac_lease WHERE scope=$1`, q.scope).Scan(&host, &count)
+			stop()
 			if e != nil {
 				time.Sleep(time.Second)
 				continue
 			}
-			if name == "successor" && (host == os.Getenv("ADDRESS_b") || host == os.Getenv("ADDRESS_c")) || name == "queue-a" && host == os.Getenv("ADDRESS_a") {
+			if name == "successor" && (host == os.Getenv("ADDRESS_b") || host == os.Getenv("ADDRESS_c")) || name == "queue-a" && (host == os.Getenv("ADDRESS_a") || phase == 2 && host != os.Getenv("ADDRESS_b") && host != os.Getenv("ADDRESS_c")) {
 				t.Log("writable host", host)
 				if count != phase {
 					t.Fatal("lost records", count, phase)

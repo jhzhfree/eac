@@ -30,6 +30,16 @@ def ready(cluster, preferred, leader, members=None):
     )
 
 
+def reachable(members, leader):
+    """DCS records may outlive an isolated member. Check every role directly."""
+    for name in sorted(members):
+        role = "primary" if name == leader else "synchronous"
+        with client.open(f"http://{name}:8008/{role}", timeout=2) as response:
+            if response.status != 200:
+                return False
+    return True
+
+
 def main():
     preferred = "queue-a"
     members = {preferred, "queue-b", "queue-c"}
@@ -47,7 +57,7 @@ def main():
                 continue
             leader = leaders[0]["name"]
             url = "http://" + leader + ":8008"
-            if not ready(cluster, preferred, leader, members):
+            if not ready(cluster, preferred, leader, members) or not reachable(members, leader):
                 stable = None
                 continue
             now = time.monotonic()
