@@ -377,7 +377,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		rel := s.Releases[x.Release]
 		account, ok := a.Accounts[x.Account]
 		if rel.Contract != nil {
-			p := a.rest[rel.System]
+			p := a.rest[rel.System].member(x.Account)
 			if p == nil || x.Account != p.Account {
 				return nil, denied
 			}

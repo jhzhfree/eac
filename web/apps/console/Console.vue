@@ -44,8 +44,15 @@ interface Snapshot {
   portal: Index<{ status: string; discover: boolean; invoke: boolean }>;
   actor: { Role: string; ID: string };
   metrics: Index<number>;
-  accounts: Index<{ project: string; write: boolean; system?: string }>;
+  accounts: Index<{
+    project: string;
+    write: boolean;
+    disabled?: boolean;
+    auth?: string;
+    system?: string;
+  }>;
   rest: Index<{
+    approval?: string[];
     routes: Index<string>;
     account: string;
     revision: string;
@@ -235,7 +242,11 @@ function submitCandidate() {
     command("candidate", "", {
       Manifest: {
         ...manifest.value,
-        Operation: contract.method === "GET" ? "list" : "create",
+        Operation: profile.value.approval?.includes(route.value)
+          ? "submit"
+          : contract.method === "GET"
+            ? "list"
+            : "create",
         contract,
       },
     });
@@ -330,7 +341,13 @@ async function request(path: string, body?: unknown): Promise<unknown> {
 const availableAccounts = computed(() => {
   const rel = s.value?.Releases[grant.value.Release];
   return Object.entries(data.value?.accounts ?? {})
-    .filter(([, a]) => (rel?.contract ? a.system === rel.System : !a.system))
+    .filter(
+      ([, a]) =>
+        !a.disabled &&
+        (rel?.contract
+          ? a.system === rel.System && (rel.Operation === "list" || a.write)
+          : !a.system),
+    )
     .map(([id]) => id);
 });
 function testRelease(r: Release) {
@@ -555,9 +572,12 @@ onMounted(() => {
             <p v-for="(_, path) in p.routes">{{ path }}</p>
           </details>
           <p v-for="(a, id) in data.accounts">
-            {{ id }} / {{ a.project }} ·
-            {{ a.write ? t("允许写入") : t("只读") }}
-            <button v-if="role === 'reviewer'" @click="probe(id)">
+            {{ a.system }} {{ id }} / {{ a.project }} {{ a.auth }} ·
+            {{ a.disabled ? t("已停用") : a.write ? t("允许写入") : t("只读") }}
+            <button
+              v-if="role === 'reviewer' && !a.disabled"
+              @click="probe(id)"
+            >
               {{ t("只读探测") }}
             </button>
           </p>
@@ -730,6 +750,7 @@ onMounted(() => {
               }}<select required v-model="route" @change="chooseRoute">
                 <option v-for="(_, key) in profile.routes" :value="key">
                   {{ key }}
+                  {{ profile.approval?.includes(String(key)) ? "· R2" : "" }}
                 </option>
               </select></label
             >

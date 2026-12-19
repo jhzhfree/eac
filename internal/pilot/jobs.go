@@ -29,6 +29,7 @@ const StandardSchema = brokerSchema + `ALTER TABLE control ADD COLUMN IF NOT EXI
  CREATE INDEX IF NOT EXISTS eac_events_at ON events(at);`
 
 type envelope struct {
+	Arguments                                                                M `json:"arguments,omitempty"`
 	Principal                                                                Identity
 	Input                                                                    Input
 	Release, Grant, Policy, Account, Project, Tool, Owner, Applicant, System string
@@ -79,7 +80,10 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	}
 	sub := s.Grants[gid]
 	id := iam.ID()
-	j := envelope{p, in, r.ID, gid, s.PolicyID, sub.Account, a.Accounts[sub.Account].Project, r.key(), s.Devices[p.ID].Owner, sub.Author, r.System}
+	j := envelope{Arguments: in.args, Principal: p, Input: in, Release: r.ID, Grant: gid, Policy: s.PolicyID, Account: sub.Account, Project: a.project(r, sub.Account), Tool: r.key(), Owner: s.Devices[p.ID].Owner, Applicant: sub.Author, System: r.System}
+	if r.Contract != nil && (j.Project == "" || !a.rest[r.System].member(sub.Account).writes()) {
+		return out, denied
+	}
 	blob, e := a.seal(id, j)
 	if e != nil {
 		return out, unavailable
@@ -99,6 +103,9 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
  ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until)).Scan(&out.ID, &out.Status, &saved, &out.Receipt)
 	if e != nil {
 		return Result{}, unavailable
+	}
+	if r.Contract != nil {
+		out.ReceiptID, out.Receipt = out.Receipt, 0
 	}
 	if saved != hash {
 		return Result{}, mismatch
@@ -195,7 +202,11 @@ func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
 			m["risk"] = "R0"
 		}
 		if u.Role == "reviewer" || u.ID == j.Applicant {
-			m["title"] = j.Input.Title
+			if j.Arguments != nil {
+				m["arguments"] = j.Arguments
+			} else {
+				m["title"] = j.Input.Title
+			}
 		}
 		out = append(out, m)
 	}
@@ -250,7 +261,8 @@ func (a *App) work(ctx context.Context) {
 	}
 	p := j.Principal
 	r, gid, g, ok := s.permit(p.ID, j.Tool, "invoke", p.Delegate, time.Now().Unix())
-	valid := ok && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.Accounts[g.Account].Project == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
+	j.Input.args = j.Arguments
+	valid := ok && r.accepts(j.Input) && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.project(r, g.Account) == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
 	result := Result{ID: id, Status: "DENIED"}
 	if valid {
 		tag, e := a.DB.Exec(ctx, `UPDATE calls SET status='DISPATCHING',due=now()+interval '30 seconds' WHERE id=$1 AND status='LEASED' AND fence=$2 AND expires>now() AND due>now()`, id, fence)
@@ -270,13 +282,17 @@ func (a *App) work(ctx context.Context) {
 	}
 	var data []byte
 	if result.Status == "SUCCESS" {
-		data, e = a.seal("result/"+id, result.Items)
+		var payload any = result.Items
+		if r.Contract != nil {
+			payload = result.Records
+		}
+		data, e = a.seal("result/"+id, payload)
 		if e != nil {
 			return
 		}
 	}
 	_, _ = a.DB.Exec(ctx, `WITH finished AS (UPDATE calls SET status=$3,receipt=$4,result_data=$5,result_until=now()+interval '10 minutes' WHERE id=$1 AND fence=$2 AND status IN ('LEASED','DISPATCHING') RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $6,'result',id,$7::jsonb FROM finished`, id, fence, result.Status, result.Receipt, data, p.ID, M{"status": result.Status, "ticketId": result.Receipt, "account": j.Account, "delegate": p.Delegate, "revision": j.Release, "key": j.Tool, "reviewer": reviewer, "fence": fence})
+ INSERT INTO events(actor,action,target,detail) SELECT $6,'result',id,$7::jsonb FROM finished`, id, fence, result.Status, result.Receipt+result.ReceiptID, data, p.ID, M{"status": result.Status, "receiptId": result.Receipt + result.ReceiptID, "account": j.Account, "delegate": p.Delegate, "revision": j.Release, "key": j.Tool, "reviewer": reviewer, "fence": fence})
 }
 
 type asyncKey struct{}

@@ -15,7 +15,16 @@ import (
 
 // Only deployment configuration can bind a system to a host and credential.
 // Routes map exact "METHOD /template" entries to a receipt prefix for writes.
+type businessAccount struct {
+	Project, SecretRef, Auth string
+	Write, Disabled          bool
+}
 type restProfile struct {
+	Accounts                                                              map[string]businessAccount `json:"accounts,omitempty"`
+	Approval                                                              []string                   `json:"approval,omitempty"`
+	ReadOnly                                                              bool                       `json:"readOnly,omitempty"`
+	Disabled                                                              bool                       `json:"disabled,omitempty"`
+	members                                                               map[string]*restProfile
 	Scope                                                                 contract.ScopeFields
 	Idempotent                                                            bool
 	Endpoint, Network, Account, Project, Auth, SecretRef, Version, Health string
@@ -50,12 +59,39 @@ func (a *App) RegisterREST(config, secrets string) error {
 		used[p.Account] = true
 		used[p.SecretRef] = true
 		p.secret = vault[p.SecretRef]
-		if len(p.secret) < 32 || strings.ContainsAny(p.secret, " \r\n\t") {
+		if !p.Disabled && !validSecret(p.secret) {
 			return invalid
 		}
 		p.backend = &Backend{Endpoint: p.Endpoint, Network: p.Network, Environment: a.Backend.Environment, Zone: a.Backend.Zone, Writes: a.Backend.Writes}
 		if p.backend.Init() != nil {
 			return invalid
+		}
+		if len(p.Accounts) > 31 {
+			return invalid
+		}
+		p.members = map[string]*restProfile{p.Account: p}
+		for name, acct := range p.Accounts {
+			if _, exists := a.Accounts[name]; exists || !valid(name, acct.Project, acct.SecretRef) || used[name] || used[acct.SecretRef] {
+				return invalid
+			}
+			used[name] = true
+			used[acct.SecretRef] = true
+			child := *p
+			child.Account, child.Project, child.SecretRef = name, acct.Project, acct.SecretRef
+			child.ReadOnly, child.Disabled = !acct.Write, acct.Disabled
+			if acct.Auth != "" {
+				child.Auth = acct.Auth
+			}
+			child.secret = vault[acct.SecretRef]
+			if child.Auth != "bearer" && child.Auth != "apiKey" || !child.Disabled && !validSecret(child.secret) {
+				return invalid
+			}
+			p.members[name] = &child
+		}
+		for _, route := range p.Approval {
+			if p.Routes[route] == "" {
+				return invalid
+			}
 		}
 		for k, prefix := range p.Routes {
 			method, path, ok := strings.Cut(k, " ")
@@ -72,7 +108,30 @@ func (a *App) RegisterREST(config, secrets string) error {
 	a.rest = profiles
 	return nil
 }
+func validSecret(v string) bool { return len(v) >= 32 && !strings.ContainsAny(v, " \r\n\t") }
+func (p *restProfile) member(name string) *restProfile {
+	if p == nil {
+		return nil
+	}
+	m := p.members[name]
+	if m == nil || m.Disabled {
+		return nil
+	}
+	return m
+}
+func (a *App) project(r Release, account string) string {
+	if r.Contract == nil {
+		return a.Accounts[account].Project
+	}
+	if p := a.rest[r.System].member(account); p != nil {
+		return p.Project
+	}
+	return ""
+}
 func (p *restProfile) writes() bool {
+	if p.Disabled || p.ReadOnly {
+		return false
+	}
 	for _, prefix := range p.Routes {
 		if prefix != "" && p.backend.Writes {
 			return true
@@ -89,15 +148,28 @@ func restOperation(spec *contract.Spec) string {
 	}
 	return "create"
 }
+func (p *restProfile) operation(s *contract.Spec) string {
+	for _, route := range p.Approval {
+		if route == s.Method+" "+s.Path {
+			return "submit"
+		}
+	}
+	return restOperation(s)
+}
 func (a *App) restRevision(m Manifest, x System) string {
 	p := a.rest[m.System]
-	if p == nil || m.Source != "" || m.Pin != "" || x.Zone != p.backend.Zone || x.Environment != p.backend.Environment || m.Operation != restOperation(m.Contract) || m.Contract.Validate() != nil {
+	if p == nil || m.Source != "" || m.Pin != "" || x.Zone != p.backend.Zone || x.Environment != p.backend.Environment || m.Operation != p.operation(m.Contract) || m.Contract.Validate() != nil {
 		return ""
 	}
 	if _, ok := p.Routes[m.Contract.Method+" "+m.Contract.Path]; !ok || m.Operation != "list" && !p.backend.Writes {
 		return ""
 	}
-	return digest([]any{m, x, p.fingerprint()})
+	for _, member := range p.members {
+		if !member.Disabled && (m.Operation == "list" || member.writes()) {
+			return digest([]any{m, x, p.fingerprint()})
+		}
+	}
+	return ""
 }
 func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string) (*http.Response, error) {
 	var payload []byte
@@ -152,14 +224,14 @@ func (p *restProfile) probe(ctx context.Context) error {
 	return nil
 }
 func (a *App) executeREST(ctx context.Context, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
-	p := a.rest[r.System]
+	p := a.rest[r.System].member(account)
 	s := r.Contract
 	if p == nil || account != p.Account || !valid(who, id) || s == nil {
 		return nil, 0, denied
 	}
 	method := s.Method
 	prefix, ok := p.Routes[method+" "+s.Path]
-	if !ok || method != "GET" && (!p.backend.Writes || prefix == "") {
+	if !ok || method != "GET" && (!p.writes() || prefix == "") {
 		return nil, 0, denied
 	}
 	var b contract.Request

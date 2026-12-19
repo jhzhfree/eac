@@ -25,6 +25,7 @@ type Job = {
   digest: string;
   risk: string;
   title?: string;
+  arguments?: Record<string, unknown>;
   receipt: number;
   status: string;
 };
@@ -177,9 +178,14 @@ function decide(j: Job, action: string) {
       throw Error(t("任务已过期，请刷新"));
     if (
       !confirm(
-        [t("确认执行"), action, j.tool, j.instance, j.title, j.digest].join(
-          "\n",
-        ),
+        [
+          t("确认执行"),
+          action,
+          j.tool,
+          j.instance,
+          j.title ?? JSON.stringify(j.arguments),
+          j.digest,
+        ].join("\n"),
       )
     )
       return;
@@ -287,6 +293,7 @@ function tools(mode: string) {
         {{ t("业务回执") }} {{ j.receipt || "—" }}
       </p>
       <p>{{ t("到期时间") }} {{ new Date(j.expires).toLocaleString() }}</p>
+      <pre v-if="j.arguments">{{ JSON.stringify(j.arguments, null, 2) }}</pre>
       <b v-if="j.title">{{ t("计划变更") }} · {{ j.title }}</b>
       <details>
         <summary>{{ t("版本与摘要") }}</summary>

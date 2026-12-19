@@ -120,6 +120,9 @@ func (a *App) importAPI(r *http.Request, u Actor) (M, error) {
 	if e != nil {
 		return nil, e
 	}
+	if profile := a.rest[m.System]; profile != nil && m.Contract != nil {
+		m.Operation = profile.operation(m.Contract)
+	}
 	return a.change(r.Context(), u, Command{Action: "candidate", Version: in.Version, Manifest: m, Reason: "OpenAPI import " + digest(in.Document)})
 }
 

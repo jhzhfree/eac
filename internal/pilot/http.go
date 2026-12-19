@@ -289,8 +289,10 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 			if scope := a.scope(u); scope != "" && scope != sys {
 				continue
 			}
-			accounts[p.Account] = M{"project": p.Project, "write": p.writes(), "system": sys}
-			profiles[sys] = M{"routes": p.Routes, "account": p.Account, "revision": p.fingerprint(), "auth": p.Auth}
+			for name, m := range p.members {
+				accounts[name] = M{"project": m.Project, "write": m.writes(), "system": sys, "disabled": m.Disabled, "auth": m.Auth}
+			}
+			profiles[sys] = M{"approval": p.Approval, "routes": p.Routes, "account": p.Account, "revision": p.fingerprint(), "auth": p.Auth}
 		}
 		write(w, 200, M{"rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
@@ -305,8 +307,8 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		var profile *restProfile
 		for _, p := range a.rest {
-			if p.Account == body.Account {
-				profile = p
+			if m := p.member(body.Account); m != nil {
+				profile = m
 			}
 		}
 		if _, ok := a.Accounts[body.Account]; !ok && profile == nil {

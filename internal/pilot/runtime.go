@@ -52,7 +52,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if !ok || !p.valid(s) || !a.current(&s, r) {
 		return out, denied
 	}
-	if !r.accepts(in) || r.Contract != nil && ctx.Value(asyncKey{}) == true {
+	if !r.accepts(in) || r.Contract != nil && r.Operation != "submit" && ctx.Value(asyncKey{}) == true {
 		return out, invalid
 	}
 	if e = a.admit(ctx, p.ID, key, r.Operation == "list" && ctx.Value(asyncKey{}) != true); e != nil {
@@ -141,7 +141,19 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if !ok || s.PolicyID != policy || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
 	}
+	check := func(c context.Context) bool {
+		if fence != 0 {
+			var live bool
+			if a.DB.QueryRow(c, "SELECT status='DISPATCHING' AND fence=$2 AND expires>now() AND due>now() FROM calls WHERE id=$1", out.ID, fence).Scan(&live) != nil || !live {
+				return false
+			}
+		}
+		return a.stillAllowed(c, p, r, gid, policy)
+	}
 	if r.Contract != nil {
+		if r.Operation == "submit" && (fence == 0 || !check(ctx)) {
+			return denied
+		}
 		rows, receipt, e := a.executeREST(ctx, r, g.Account, who, out.ID, in.args, false)
 		if e != nil {
 			out.Status = "FAILED"
@@ -190,15 +202,6 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		out.Items = items
 		out.Status = "SUCCESS"
 		return nil
-	}
-	check := func(c context.Context) bool {
-		if fence != 0 {
-			var live bool
-			if a.DB.QueryRow(c, "SELECT status='DISPATCHING' AND fence=$2 AND expires>now() AND due>now() FROM calls WHERE id=$1", out.ID, fence).Scan(&live) != nil || !live {
-				return false
-			}
-		}
-		return a.stillAllowed(c, p, r, gid, policy)
 	}
 	requestID := out.ID
 
@@ -280,7 +283,6 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	}
 	if r.Contract != nil {
 		x.ReceiptID, x.Receipt = x.Receipt, 0
-		return x, nil
 	}
 	var has bool
 	if a.DB.QueryRow(ctx, "SELECT result_data IS NOT NULL AND result_until>now() FROM calls WHERE id=$1", id).Scan(&has) != nil {

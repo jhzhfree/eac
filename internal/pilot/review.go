@@ -137,7 +137,14 @@ func (a *App) checkWriteSupport(ctx context.Context, u Actor, c Command) error {
 	}
 	rel := s.Releases[c.ID]
 	if rel.Contract != nil {
-		return a.rest[rel.System].probe(ctx)
+		for _, m := range a.rest[rel.System].members {
+			if m.writes() {
+				if e := m.probe(ctx); e != nil {
+					return e
+				}
+			}
+		}
+		return nil
 	}
 	found := false
 	for name, acct := range a.Accounts {
