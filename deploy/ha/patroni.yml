@@ -1,0 +1,33 @@
+scope: eac-queue
+etcd3:
+  hosts: "dcs1:2379,dcs2:2379,dcs3:2379"
+restapi:
+  listen: 0.0.0.0:8008
+bootstrap:
+  dcs:
+    ttl: 20
+    loop_wait: 3
+    retry_timeout: 5
+    maximum_lag_on_failover: 0
+    synchronous_mode: true
+    check_timeline: true
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_log_hints: "on"
+        password_encryption: scram-sha-256
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+  pg_hba:
+    - local all all peer
+    - host replication replicator all scram-sha-256
+    - host all all all scram-sha-256
+postgresql:
+  listen: 0.0.0.0:5432
+  bin_dir: /usr/lib/postgresql/17/bin
+  data_dir: /home/postgres/pgdata/data
+  pgpass: /tmp/patroni.pgpass
+  parameters:
+    unix_socket_directories: /tmp

@@ -1,0 +1,90 @@
+# Local-only reference cluster. No published ports.
+x-credentials: &credentials
+  PATRONI_RESTAPI_USERNAME: operator
+  PATRONI_RESTAPI_PASSWORD: ${EAC_HA_API:?}
+  PATRONI_SUPERUSER_USERNAME: postgres
+  PATRONI_SUPERUSER_PASSWORD: ${EAC_HA_DB:?}
+  PATRONI_REPLICATION_USERNAME: replicator
+  PATRONI_REPLICATION_PASSWORD: ${EAC_HA_REPL:?}
+  LC_ALL: en_US.utf-8
+  NO_PROXY: "*"
+  no_proxy: "*"
+x-node: &node
+  image: &spilo ghcr.io/zalando/spilo-17:4.0-p2@sha256:23861da069941ff5345e6a97455e60a63fc2f16c97857da8f85560370726cbe7
+  depends_on: [dcs1, dcs2, dcs3]
+  user: postgres
+  entrypoint: ["patroni", "/etc/eac/patroni.yml"]
+  stop_grace_period: 45s
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.5.21@sha256:a3ccd299377af4b9968d8cbaaf9722fe354297f11908f74a846075e1e5f4ee89
+  entrypoint: [/usr/local/bin/etcd]
+x-peers: &peers
+  NO_PROXY: "*"
+  no_proxy: "*"
+  ETCD_DATA_DIR: /data
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_INITIAL_CLUSTER: dcs1=http://dcs1:2380,dcs2=http://dcs2:2380,dcs3=http://dcs3:2380
+services:
+  dcs1:
+    <<: *etcd
+    environment:
+      <<: *peers
+      ETCD_NAME: dcs1
+      ETCD_ADVERTISE_CLIENT_URLS: http://dcs1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://dcs1:2380
+    volumes: [consensus1:/data]
+  dcs2:
+    <<: *etcd
+    environment:
+      <<: *peers
+      ETCD_NAME: dcs2
+      ETCD_ADVERTISE_CLIENT_URLS: http://dcs2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://dcs2:2380
+    volumes: [consensus2:/data]
+  dcs3:
+    <<: *etcd
+    environment:
+      <<: *peers
+      ETCD_NAME: dcs3
+      ETCD_ADVERTISE_CLIENT_URLS: http://dcs3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://dcs3:2380
+    volumes: [consensus3:/data]
+  queue-a:
+    <<: *node
+    environment:
+      <<: *credentials
+      PATRONI_NAME: queue-a
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: queue-a:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: queue-a:8008
+    volumes:
+      - ./patroni.yml:/etc/eac/patroni.yml:ro
+      - preferred:/home/postgres
+  queue-b:
+    <<: *node
+    environment:
+      <<: *credentials
+      PATRONI_NAME: queue-b
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: queue-b:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: queue-b:8008
+    volumes:
+      - ./patroni.yml:/etc/eac/patroni.yml:ro
+      - alternate:/home/postgres
+  failback:
+    image: *spilo
+    user: postgres
+    entrypoint: [python3, /etc/eac/failback.py]
+    depends_on: [queue-a, queue-b]
+    environment:
+      PATRONI_RESTAPI_PASSWORD: ${EAC_HA_API:?}
+    volumes:
+      - ./failback.py:/etc/eac/failback.py:ro
+networks:
+  default:
+    internal: true
+volumes:
+  preferred:
+  alternate:
+  consensus1:
+  consensus2:
+  consensus3:
