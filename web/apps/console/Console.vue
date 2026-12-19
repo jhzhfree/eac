@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t, toggleLanguage, english } from "./i18n";
 import ContractImpact, { type Analysis } from "./ContractImpact.vue";
+import ReviewPolicy, { type ReviewPolicyView } from "./ReviewPolicy.vue";
 import Silences from "./Silences.vue";
 import Notices from "./Notices.vue";
 import Standard from "./Standard.vue";
@@ -113,6 +114,7 @@ function stageAccount() {
   });
 }
 interface Snapshot {
+  reviewPolicy?: ReviewPolicyView;
   silenceManager?: boolean;
   leaseMonitor?: boolean;
   documents?: Index<string>;
@@ -739,6 +741,19 @@ onMounted(() => {
         ><button @click="run(load)">{{ t("刷新") }}</button
         ><button @click="logout">{{ t("退出") }}</button>
       </header>
+      <ReviewPolicy
+        v-if="data.reviewPolicy"
+        :key="
+          data.actor.ID +
+          data.reviewPolicy.active.id +
+          (data.reviewPolicy.pending?.id || '') +
+          (data.reviewPolicy.pending?.reviewer || '')
+        "
+        :policy="data.reviewPolicy"
+        :role="data.actor.Role"
+        :busy="busy"
+        @command="command"
+      />
       <Silences
         v-if="data.silenceManager"
         :key="data.actor.ID + data.actor.Role"

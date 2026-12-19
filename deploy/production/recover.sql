@@ -9,7 +9,7 @@ UPDATE eac_delivery SET receipt_version=receipt_version+1,generation=generation+
  receipt_due=CASE WHEN receipt_state NOT IN ('','held') THEN clock_timestamp() END WHERE sent IS NULL;
 UPDATE eac_guard SET ready=false,epoch=gen_random_uuid()::text;
 -- The snapshot may predate revocations. Suspend all restored machines, including JWT bindings.
-UPDATE control SET data=data || jsonb_build_object(
+UPDATE control SET data=(data - 'reviewPending') || jsonb_build_object(
  'Version',coalesce((data->>'Version')::integer,0)+1,
  'Blocked',data->'Blocked' || coalesce((SELECT jsonb_object_agg('device/'||key,true)
  FROM jsonb_each(data->'Devices')),'{}'::jsonb),

@@ -49,6 +49,9 @@ type Subscription struct {
 	Author, Status string
 }
 type State struct {
+	ReviewActive    *ruleRevision             `json:"reviewActive,omitempty"`
+	ReviewPending   *ruleRevision             `json:"reviewPending,omitempty"`
+	ReviewPrevious  *ruleRevision             `json:"reviewPrevious,omitempty"`
 	Drifts          map[string]changeReport   `json:"drifts,omitempty"`
 	Online          map[string]AccountBinding `json:"online,omitempty"`
 	PendingAccounts map[string]accountRequest `json:"pendingAccounts,omitempty"`
@@ -67,6 +70,7 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
+	ReviewRules                                      *reviewRules      `json:"reviewRules,omitempty"`
 	ReviewSelection                                  string            `json:"reviewSelection,omitempty"`
 	RiskAccepted                                     bool              `json:"riskAccepted,omitempty"`
 	Targets                                          map[string]string `json:"targets,omitempty"`
@@ -226,6 +230,10 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 		return nil, unavailable
 	}
 	detail := M{"before": before, "after": digest(s), "reason": c.Reason, "version": s.Version, "id": result["id"], "instance": result["instance"]}
+	if policy, ok := result["policy"]; ok {
+		detail["policy"] = policy
+		c.ID = result["id"].(string)
+	}
 	if decision, ok := result["decision"]; ok {
 		detail["decision"] = decision
 	}
@@ -265,6 +273,7 @@ func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
 }
 
 var roles = map[string]string{
+	"reviewPolicyDraft": "author", "reviewPolicyApprove": "reviewer", "reviewPolicyReject": "reviewer", "reviewPolicyActivate": "operator",
 	"batchReapprove": "reviewer", "batchRefuse": "reviewer",
 	"accountStage": "operator", "accountApprove": "reviewer", "accountReject": "reviewer",
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
@@ -286,6 +295,8 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 	g := s.Grants[id]
 	out := M{"id": id}
 	switch c.Action {
+	case "reviewPolicyDraft", "reviewPolicyApprove", "reviewPolicyReject", "reviewPolicyActivate":
+		return a.manageRules(s, u, c)
 	case "batchReapprove", "batchRefuse":
 		return a.batch(s, u, c, now)
 	case "accountStage", "accountApprove", "accountReject":

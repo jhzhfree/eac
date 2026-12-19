@@ -411,16 +411,50 @@ try {
     await page.getByText("Open calls at isolation 5").waitFor();
     await page.getByText("Field changes · 1 / 1").click();
     await page.getByText("/outputs/label", { exact: true }).waitFor();
+    const rules = {
+        minimum: "low",
+        canary: "medium",
+        remote: "medium",
+        additive: "low",
+        dualFrom: "high",
+        systems: {},
+        voteMinutes: 30,
+    };
+    state.reviewPolicy = { active: { id: "base", rules } };
+    await page.reload();
+    await page.getByText("Review policy management").click();
+    await page.getByLabel("First vote validity (minutes)").fill("11");
+    await page.getByLabel("Policy change reason").fill("INC-23");
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Submit review policy"),
+    ]);
+    assert.equal(commands.at(-1).reviewRules.voteMinutes, 11);
+    assert.equal(commands.at(-1).ID, "base");
+    state.reviewPolicy.pending = {
+        id: "revision",
+        rules: { ...rules, voteMinutes: 11 },
+        author: "author",
+        reviewer: "reviewer",
+    };
     state.actor = { ID: "operator", Role: "operator" };
     state.silenceManager = true;
     state.leaseMonitor = true;
     await page.reload();
     await page.getByText("Lease reconciliation · local / west").waitFor();
-    state.silenceManager = false;
-    state.leaseMonitor = false;
+
     page.on("dialog", (d) =>
         d.accept(d.type() === "prompt" ? "fixed" : undefined),
     );
+    await page.getByText("Review policy management").click();
+    await page.getByLabel("Policy change reason").fill("INC-23");
+    await Promise.all([
+        page.waitForResponse("**/admin/v1/commands"),
+        click("Activate review policy"),
+    ]);
+    assert.equal(commands.at(-1).Action, "reviewPolicyActivate");
+    assert.equal(commands.at(-1).ID, "revision");
+    delete state.reviewPolicy;
     await page.getByText("Contract notifications · Unread 1").click();
     await page.getByText("Alert silences").click();
     await page.getByText(/Silences synchronized/).waitFor();
@@ -431,6 +465,8 @@ try {
         .getByRole("button", { name: "Expire silence" })
         .waitFor({ state: "detached" });
     assert.equal(silenced, false);
+    state.silenceManager = false;
+    state.leaseMonitor = false;
     await click("Redeliver");
     await page.getByText("Redelivery queued").waitFor();
     assert.ok(retried);

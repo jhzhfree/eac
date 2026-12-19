@@ -48,16 +48,22 @@ func (a *App) LoadReviewPolicy(path string) error {
 	if e != nil || len(raw) > 65536 || !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &p) != nil {
 		return invalid
 	}
-	if !grade(p.Minimum) || !grade(p.Additive) || !grade(p.Canary) || p.Canary == "low" || !grade(p.Remote) || p.Remote == "low" || !grade(p.DualFrom) || p.VoteMinutes < 1 || p.VoteMinutes > 30 || p.Systems == nil {
+	if !p.valid() {
 		return invalid
-	}
-	for system, floor := range p.Systems {
-		if !valid(system) || !grade(floor) {
-			return invalid
-		}
 	}
 	a.reviewRules = p
 	return nil
+}
+func (p reviewRules) valid() bool {
+	if !grade(p.Minimum) || !grade(p.Additive) || !grade(p.Canary) || p.Canary == "low" || !grade(p.Remote) || p.Remote == "low" || !grade(p.DualFrom) || p.VoteMinutes < 1 || p.VoteMinutes > 30 || p.Systems == nil {
+		return false
+	}
+	for system, floor := range p.Systems {
+		if !valid(system) || !grade(floor) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p reviewRules) classify(system, diff string, write, delegated, canary, remote bool) string {

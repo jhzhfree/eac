@@ -133,6 +133,36 @@ func TestBatchReview(t *testing.T) {
 	if _, err = a.reviewImpact(ctx, Actor{"local", "reviewer"}, c); err != conflict {
 		t.Fatal("stale preview", err)
 	}
+	// Activate a new revision between the two approvals. Another replica
+	// must preview the new lifetime and require a fresh first vote.
+	c.Version++
+	c.ReviewSelection = report["decision"].(reviewDecision).Selection
+	baseRules := a.effectiveRules(&s)
+	p := baseRules.Rules
+	p.VoteMinutes = 7
+	draft, err := a.change(ctx, Actor{"owner", "author"}, Command{Version: c.Version, Action: "reviewPolicyDraft", ID: baseRules.ID, ReviewRules: &p, Reason: "new policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Version++
+	for _, step := range []struct{ role, action string }{{"reviewer", "reviewPolicyApprove"}, {"operator", "reviewPolicyActivate"}} {
+		if _, err = a.change(ctx, Actor{step.role, step.role}, Command{Action: step.action, ID: draft["id"].(string), Version: c.Version, Reason: "verified"}); err != nil {
+			t.Fatal(err)
+		}
+		c.Version++
+	}
+	run("independent", conflict, "e", "f")
+	replica := App{DB: a.DB, Backend: a.Backend, Users: a.Users, rest: a.rest}
+	current, err := replica.reviewImpact(ctx, Actor{"local", "reviewer"}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := current["decision"].(reviewDecision)
+	if plan.Stage != "first" || plan.VoteMinutes != 7 || plan.Selection == c.ReviewSelection || plan.Policy != draft["id"] {
+		t.Fatal("policy not applied")
+	}
+	c.ReviewSelection = plan.Selection
+	run("local", nil, "e", "f")
 	c.Version++
 	run("local", denied, "e", "f")
 	run("outside", denied, "e", "f")
@@ -143,7 +173,7 @@ func TestBatchReview(t *testing.T) {
 	c.Version++
 	run("local", nil, "g", "h")
 	s, e = a.state(ctx)
-	if e != nil || s.Version != 6 || s.Grants["e"].Status != "approved" || s.Grants["f"].Status != "approved" || s.Grants["g"].Status != "refused" || s.Grants["h"].Status != "refused" {
+	if e != nil || s.Version != 10 || s.Grants["e"].Status != "approved" || s.Grants["f"].Status != "approved" || s.Grants["g"].Status != "refused" || s.Grants["h"].Status != "refused" {
 		t.Fatal("mixed state")
 	}
 	if db.QueryRow(ctx, `SELECT count(*) FROM events WHERE target LIKE 'batch/%' AND detail->'decision'->>'stage'='second' AND detail->'targets'->>'f'=$1 AND detail->'targets'->>'e'=$2`, canary.ID, next.ID).Scan(&n) != nil || n != 1 {

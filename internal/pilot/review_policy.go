@@ -52,8 +52,9 @@ func stronger(current, next string) string {
 }
 
 func (a *App) decision(s *State, ids []string, now time.Time) reviewDecision {
-	rules := a.rules()
-	decision := reviewDecision{Policy: digest(rules), VoteMinutes: rules.VoteMinutes, Risk: "low", Required: 1, Stage: "single"}
+	revision := a.effectiveRules(s)
+	rules := revision.Rules
+	decision := reviewDecision{Policy: revision.ID, VoteMinutes: rules.VoteMinutes, Risk: "low", Required: 1, Stage: "single"}
 	inputs := map[string]any{}
 	cache := map[[2]string]string{}
 	for _, id := range ids {
@@ -115,7 +116,7 @@ func (a *App) apply(s *State, u Actor, c Command, now time.Time) (M, error) {
 		return nil, e
 	}
 	plan := a.decision(s, ids, now)
-	if (a.reviewRules.VoteMinutes != 0 || c.ReviewSelection != "") && c.ReviewSelection != plan.Selection {
+	if (s.ReviewActive != nil || a.reviewRules.VoteMinutes != 0 || c.ReviewSelection != "") && c.ReviewSelection != plan.Selection {
 		return nil, conflict
 	}
 	plan.Accepted = c.RiskAccepted

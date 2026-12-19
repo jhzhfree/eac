@@ -367,7 +367,12 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		write(w, 200, M{"silenceManager": a.manager != nil && (u.Role == "operator" || u.Role == "auditor") && a.scope(u) == "", "leaseMonitor": (u.Role == "operator" || u.Role == "auditor") && a.scope(u) == "", "documents": documents, "rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
+		var policy M
+		if privileged && a.scope(u) == "" {
+			policy = M{"active": a.effectiveRules(&s), "pending": s.ReviewPending, "previous": s.ReviewPrevious}
+		}
+		s.ReviewActive, s.ReviewPending, s.ReviewPrevious = nil, nil, nil
+		write(w, 200, M{"reviewPolicy": policy, "silenceManager": a.manager != nil && (u.Role == "operator" || u.Role == "auditor") && a.scope(u) == "", "leaseMonitor": (u.Role == "operator" || u.Role == "auditor") && a.scope(u) == "", "documents": documents, "rest": profiles, "reviews": reviews, "portal": portal, "actor": u, "state": s, "metrics": stats, "accounts": accounts, "connector": a.Backend})
 	case "/admin/v1/probe":
 		if u.Role != "reviewer" || a.scope(u) != "" {
 			reject(denied)

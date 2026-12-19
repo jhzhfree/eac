@@ -42,6 +42,7 @@ func (a *App) reviewImpact(ctx context.Context, u Actor, c Command) (M, error) {
 	c.ReviewSelection = plan.Selection
 	dry = s
 	_, approvalErr := a.apply(&dry, u, c, now)
+	rules := a.effectiveRules(&s).Rules
 	pairs := []*reviewPair{}
 	index := map[[2]string]*reviewPair{}
 	instances := map[string]bool{}
@@ -61,7 +62,7 @@ func (a *App) reviewImpact(ctx context.Context, u Actor, c Command) (M, error) {
 			index[key] = pair
 			pairs = append(pairs, pair)
 		}
-		pair.Risk = stronger(pair.Risk, a.rules().classify(next.System, pair.Diff.Risk, next.Operation == "submit" && g.Action != "discover", g.Delegate != "", s.Canaries[next.key()][g.Instance] == next.ID, next.Remote != ""))
+		pair.Risk = stronger(pair.Risk, rules.classify(next.System, pair.Diff.Risk, next.Operation == "submit" && g.Action != "discover", g.Delegate != "", s.Canaries[next.key()][g.Instance] == next.ID, next.Remote != ""))
 		pair.Selected++
 		if s.Canaries[next.key()][g.Instance] == next.ID {
 			pair.Canary++
