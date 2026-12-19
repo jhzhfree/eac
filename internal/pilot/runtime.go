@@ -52,7 +52,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if !ok || !p.valid(s) || !a.current(&s, r) {
 		return out, denied
 	}
-	if !r.accepts(in) || r.Contract != nil && r.Operation != "submit" && ctx.Value(asyncKey{}) == true {
+	if !r.accepts(in) || (r.Contract != nil || r.MCP != nil) && r.Operation != "submit" && ctx.Value(asyncKey{}) == true {
 		return out, invalid
 	}
 	if e = a.admit(ctx, p.ID, key, r.Operation == "list" && ctx.Value(asyncKey{}) != true); e != nil {
@@ -63,7 +63,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		who = p.Delegate
 	}
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
-	if r.Contract != nil {
+	if r.Contract != nil || r.MCP != nil {
 		hash = digest([]any{hash, in.args})
 	}
 	if r.Operation == "submit" || r.Operation == "list" && ctx.Value(asyncKey{}) == true {
@@ -97,7 +97,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	info["status"] = out.Status
-	if r.Contract != nil {
+	if r.Contract != nil || r.MCP != nil {
 		info["receiptId"] = out.ReceiptID
 	} else {
 		info["ticketId"] = out.Receipt
@@ -194,7 +194,20 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		if !ok || next.PolicyID != policy || latest.ID != r.ID || grant != gid || !p.valid(next) {
 			return denied
 		}
-		items, e := f.read(ctx, who, a.Accounts[g.Account].Project, in)
+		if r.MCP != nil {
+			rows, err := f.readRecords(ctx, who, in.args)
+			if err == denied {
+				return a.quarantine(ctx, r)
+			}
+			if err != nil {
+				out.Status = "FAILED"
+				return err
+			}
+			out.Records = &rows
+			out.Status = "SUCCESS"
+			return nil
+		}
+		items, e := f.readTickets(ctx, who, a.Accounts[g.Account].Project, in)
 		if e == denied {
 			return a.quarantine(ctx, r)
 		}

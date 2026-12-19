@@ -344,6 +344,11 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		for name, x := range a.Accounts {
 			accounts[name] = M{"project": x.Project, "write": x.Write}
 		}
+		for alias, f := range a.sources {
+			if f.Projection != nil && privileged && (a.scope(u) == "" || a.scope(u) == f.System) {
+				accounts["mcp/"+alias] = M{"system": f.System, "account": f.Account, "source": alias, "project": f.Project, "write": false}
+			}
+		}
 		profiles := M{}
 		for sys, p := range a.rest {
 			if scope := a.scope(u); scope != "" && scope != sys {
@@ -483,6 +488,10 @@ func (a *App) catalog(s State, p Identity, service string, q map[string][]string
 		}
 		if !skip {
 			item := M{"_meta": M{"eac/revision": r.ID, "eac/version": s.Version}, "name": r.Tool, "description": r.Description, "inputSchema": schema(r.Operation), "annotations": M{"readOnlyHint": r.Operation == "list"}}
+			if r.MCP != nil {
+				item["inputSchema"] = r.MCP.MCPSchema()
+				item["outputSchema"] = a.sources[r.Source].Projection.OutputSchema()
+			}
 			if r.Contract != nil {
 				item["inputSchema"] = r.Contract.InputSchema()
 				item["outputSchema"] = r.Contract.OutputSchema()
@@ -550,7 +559,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	default:
 		rel := s.Releases[s.route(service+"/"+r.PathValue("tool"), p.ID)]
 		var in Input
-		if rel.Contract == nil {
+		if rel.Contract == nil && rel.MCP == nil {
 			e = decode(r.Body, &in)
 		} else {
 			var raw []byte
@@ -649,7 +658,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			raw = []byte(e.Error())
 		}
 		result := M{"content": []M{{"type": "text", "text": string(raw)}}, "isError": e != nil}
-		if rel.Contract != nil && e == nil {
+		if (rel.Contract != nil || rel.MCP != nil) && e == nil {
 			result["structuredContent"] = x
 		}
 		reply["result"] = result

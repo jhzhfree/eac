@@ -25,10 +25,11 @@ type Device struct {
 	Credential                                                 iam.Credential
 }
 type Manifest struct {
-	Remote                                             string         `json:"remote,omitempty"`
-	OriginPin                                          string         `json:"originPin,omitempty"`
-	Replaces                                           string         `json:"replaces,omitempty"`
-	Contract                                           *contract.Spec `json:"contract,omitempty"`
+	MCP                                                *contract.Shape `json:"mcp,omitempty"`
+	Remote                                             string          `json:"remote,omitempty"`
+	OriginPin                                          string          `json:"originPin,omitempty"`
+	Replaces                                           string          `json:"replaces,omitempty"`
+	Contract                                           *contract.Spec  `json:"contract,omitempty"`
 	System, Service, Tool, Description, Operation, Tag string
 	Source                                             string `json:"source,omitempty"`
 	Pin                                                string `json:"pin,omitempty"`
@@ -191,6 +192,24 @@ func (a *App) state(ctx context.Context) (s State, e error) {
 	return
 }
 func (a *App) change(ctx context.Context, actor Actor, c Command) (M, error) {
+	if c.Action == "candidate" {
+		if c.Manifest.MCP != nil {
+			return nil, invalid
+		}
+		if f := a.sources[c.Manifest.Source]; f != nil && f.Projection != nil {
+			if actor.Role != "author" || a.scope(actor) != "" || c.Manifest.System != f.System {
+				return nil, denied
+			}
+			obs, err := f.inspect(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if c.Manifest.Pin != obs["pin"] {
+				return nil, conflict
+			}
+			c.Manifest.MCP = obs["mcp"].(*contract.Shape)
+		}
+	}
 	if c.Action == "accountApprove" {
 		if err := a.probeChange(ctx, actor, &c); err != nil {
 			return nil, err
@@ -490,6 +509,9 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 			}
 			ok = true
 			account.Write = p.writes()
+		}
+		if rel.MCP != nil {
+			ok = a.current(s, rel)
 		}
 		if rel.Source != "" && (a.sources[rel.Source] == nil || x.Account != a.sources[rel.Source].Account) {
 			return nil, denied

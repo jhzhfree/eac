@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/jhzhfree/eac/internal/contract"
-	"github.com/jhzhfree/eac/internal/ticket"
 	"io"
 	"net/http"
+
+	"github.com/jhzhfree/eac/internal/contract"
 )
 
 // Source allows one stateless MCP read tool per deployment-owned alias.
 type Source struct {
+	System, Project                                                      string
+	Projection                                                           *contract.MCPProjection
 	Origin, Network, Service, Tool, Account, Token, AuthorizationVersion string
 	client                                                               *http.Client
 }
@@ -19,11 +21,18 @@ type Source struct {
 // RegisterSources binds independent credentials to fixed HTTPS destinations.
 func (a *App) RegisterSources(raw string) error {
 	var sources map[string]*Source
-	if json.Unmarshal([]byte(raw), &sources) != nil || len(sources) == 0 {
+	if len(raw) > 256<<10 || !contract.Unique([]byte(raw), false) || decode(bytes.NewBufferString(raw), &sources) != nil || len(sources) == 0 || len(sources) > 128 {
 		return invalid
 	}
 	for alias, f := range sources {
-		if f == nil || !valid(alias, f.Service, f.Tool, f.AuthorizationVersion) || len(f.Token) < 32 || a.Accounts[f.Account].Project == "" {
+		if f == nil || !valid(alias, f.Service, f.Tool, f.AuthorizationVersion) || !validSecret(f.Token) || !valid(f.Account) {
+			return invalid
+		}
+		if f.Projection != nil {
+			if !valid(f.System, f.Project) || !f.Projection.Valid() {
+				return invalid
+			}
+		} else if f.System != "" || f.Project != "" || a.Accounts[f.Account].Project == "" {
 			return invalid
 		}
 		b := Backend{Endpoint: f.Origin, Network: f.Network, Environment: "production"}
@@ -37,10 +46,17 @@ func (a *App) RegisterSources(raw string) error {
 }
 
 func (f *Source) rpc(ctx context.Context, method string, params M, result any) error {
+	return f.invoke(ctx, method, params, result, "", "")
+}
+func (f *Source) invoke(ctx context.Context, method string, params M, result any, who, project string) error {
 	msg, _ := json.Marshal(M{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	req, e := http.NewRequestWithContext(ctx, "POST", f.Origin+"/mcp/"+f.Service, bytes.NewReader(msg))
 	if e != nil {
 		return invalid
+	}
+	if who != "" {
+		req.Header.Set("X-EAC-Subject", who)
+		req.Header.Set("X-EAC-Project", project)
 	}
 	req.Header.Set("Authorization", "Bearer "+f.Token)
 	req.Header.Set("Content-Type", "application/json")
@@ -64,7 +80,7 @@ func (f *Source) rpc(ctx context.Context, method string, params M, result any) e
 		Result  json.RawMessage
 		Error   any
 	}
-	if e != nil || len(raw) > 65536 || json.Unmarshal(raw, &x) != nil || x.JSONRPC != "2.0" || x.ID != 1 || x.Error != nil || json.Unmarshal(x.Result, result) != nil {
+	if e != nil || len(raw) > 65536 || !contract.Unique(raw, false) || json.Unmarshal(raw, &x) != nil || x.JSONRPC != "2.0" || x.ID != 1 || x.Error != nil || json.Unmarshal(x.Result, result) != nil {
 		return downstream
 	}
 	return nil
@@ -88,7 +104,7 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 		}
 		meta, _ := v["annotations"].(map[string]any)
 		description, _ := v["description"].(string)
-		if tool != nil || meta["readOnlyHint"] != true || description == "" || len(description) > 240 || digest(v["inputSchema"]) != digest(schema("list")) {
+		if tool != nil || meta["readOnlyHint"] != true || description == "" || len(description) > 240 || f.Projection == nil && digest(v["inputSchema"]) != digest(schema("list")) {
 			return nil, denied
 		}
 		// A deployment counter advances on unrelated grants. Pin the tool revision itself.
@@ -100,42 +116,42 @@ func (f *Source) inspect(ctx context.Context) (M, error) {
 	if tool == nil {
 		return nil, denied
 	}
-	return M{"pin": digest([]any{f.binding(), tool}), "description": tool["description"], "tool": f.Tool, "origin": f.Origin, "service": f.Service, "account": f.Account, "authorizationVersion": f.AuthorizationVersion, "inputSchema": schema("list")}, nil
+	obs := M{"pin": digest([]any{f.binding(), tool}), "description": tool["description"], "tool": f.Tool, "origin": f.Origin, "service": f.Service, "account": f.Account, "authorizationVersion": f.AuthorizationVersion, "inputSchema": tool["inputSchema"]}
+	if f.Projection != nil {
+		shape, e := contract.MCPInput(tool["inputSchema"])
+		if e != nil {
+			return nil, denied
+		}
+		obs["mcp"] = shape
+		obs["inputSchema"] = shape.MCPSchema()
+		obs["outputSchema"] = f.Projection.OutputSchema()
+		obs["system"] = f.System
+		obs["projection"] = f.Projection
+	}
+	return obs, nil
 }
 func (f *Source) binding() string {
+	if f.Projection != nil {
+		return digest([]any{"mcp-v1", f.Origin, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token), f.System, f.Project, f.Projection})
+	}
 	return digest([]string{f.Origin, f.Network, f.Service, f.Tool, f.Account, f.AuthorizationVersion, digest(f.Token)})
 }
 
-func (f *Source) read(ctx context.Context, who, project string, in Input) ([]ticket.Item, error) {
-	var res struct {
-		IsError bool
-		Content []struct{ Type, Text string }
-	}
-	if e := f.rpc(ctx, "tools/call", M{"name": f.Tool, "arguments": in}, &res); e != nil {
-		return nil, e
-	}
-	var x Result
-	if res.IsError && len(res.Content) == 1 && (res.Content[0].Text == "ACCESS_DENIED" || res.Content[0].Text == "INVALID_CREDENTIAL") {
-		return nil, denied
-	}
-	if res.IsError || len(res.Content) != 1 || res.Content[0].Type != "text" || json.Unmarshal([]byte(res.Content[0].Text), &x) != nil || x.Status != "SUCCESS" || len(x.Items) > 10 {
-		return nil, downstream
-	}
-	for _, item := range x.Items {
-		if item.Requester != who || item.Project != project || item.ID <= 0 || !ticket.ValidTitle(item.Title) {
-			return nil, denied
-		}
-	}
-	return x.Items, nil
-}
 func (a *App) revision(m Manifest, x System) string {
+	if m.MCP != nil {
+		f := a.sources[m.Source]
+		if f == nil || f.Projection == nil || f.System != m.System || x.Zone != a.Backend.Zone || x.Environment != a.Backend.Environment || m.Operation != "list" || m.Contract != nil || m.Remote != "" || len(m.Pin) != 64 {
+			return ""
+		}
+		return digest([]any{m, x, f.binding()})
+	}
 	if m.Remote != "" && (m.Contract == nil || a.sourceFor(m) == nil) {
 		return ""
 	}
 	if m.Contract != nil {
 		return a.restRevision(m, x)
 	}
-	if a.rest[m.System] != nil || a.Backend.Endpoint == "" && m.Source == "" && len(a.rest) > 0 {
+	if a.rest[m.System] != nil || a.Backend.Endpoint == "" && m.Source == "" && (len(a.rest) > 0 || len(a.sources) > 0) {
 		return ""
 	}
 	parts := []any{m, x, a.Backend.Fingerprint()}
@@ -148,7 +164,7 @@ func (a *App) revision(m Manifest, x System) string {
 	}
 	if m.Source != "" {
 		f := a.sources[m.Source]
-		if f == nil || m.Operation != "list" || len(m.Pin) != 64 || x.Zone != a.Backend.Zone {
+		if f == nil || f.Projection != nil || m.Operation != "list" || len(m.Pin) != 64 || x.Zone != a.Backend.Zone {
 			return ""
 		}
 		parts = append(parts, f.binding())
@@ -221,8 +237,38 @@ func (a *App) verifySource(ctx context.Context, r Release) error {
 		return denied
 	}
 	obs, e := f.inspect(ctx)
-	if e == denied || e == nil && obs["pin"] != r.Pin {
+	if e == denied || e == nil && (obs["pin"] != r.Pin || digest(obs["mcp"]) != digest(r.MCP)) {
 		return a.quarantine(ctx, r)
 	}
 	return e
+}
+
+func (f *Source) readRecords(ctx context.Context, who string, args M) ([]M, error) {
+	var res struct {
+		IsError    bool
+		Structured json.RawMessage `json:"structuredContent"`
+		Content    []struct{ Type, Text string }
+	}
+	if e := f.invoke(ctx, "tools/call", M{"name": f.Tool, "arguments": args}, &res, who, f.Project); e != nil {
+		return nil, e
+	}
+	if res.IsError {
+		if len(res.Content) == 1 && (res.Content[0].Text == "ACCESS_DENIED" || res.Content[0].Text == "INVALID_CREDENTIAL") {
+			return nil, denied
+		}
+		return nil, downstream
+	}
+	raw := res.Structured
+	if len(raw) == 0 && len(res.Content) == 1 && res.Content[0].Type == "text" {
+		raw = []byte(res.Content[0].Text)
+	}
+	obj, e := contract.MCPRecord(raw)
+	if e != nil {
+		return nil, downstream
+	}
+	rows, e := f.Projection.ProjectRows(obj, who, f.Project)
+	if e != nil {
+		return nil, denied
+	}
+	return rows, nil
 }

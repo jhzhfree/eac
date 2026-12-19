@@ -20,6 +20,15 @@ func (a *App) review(s State, r Release) M {
 		method = "tools/call"
 	}
 	previous := s.Releases[s.Active[r.key()]]
+	if r.MCP != nil {
+		var model any
+		var output any
+		if f := a.sources[r.Source]; f != nil && f.Projection != nil && f.System == r.System {
+			model = f.Projection
+			output = f.Projection.OutputSchema()
+		}
+		return M{"risk": risk, "method": method, "path": r.Source, "input": r.MCP.MCPSchema(), "output": output, "mapping": model, "zone": s.Systems[r.System].Zone, "connectorRevision": r.Pin, "matchesConfiguration": a.current(&s, r), "previous": previous.Manifest, "candidate": r.Manifest, "revision": r.ID}
+	}
 	if r.Contract != nil {
 		var fingerprint string
 		if p := a.rest[r.System]; p != nil {
@@ -86,6 +95,12 @@ func (a *App) validate(ctx context.Context, u Actor, id string, data json.RawMes
 	}
 	if !ok || !a.current(&s, r) || !r.accepts(in) {
 		return nil, invalid
+	}
+	if r.MCP != nil {
+		if a.event(ctx, u.ID, "validate", id, M{"mode": "mock", "schema": "passed"}) != nil {
+			return nil, unavailable
+		}
+		return M{"mode": "mock", "schema": "passed", "example": in.args}, nil
 	}
 	if r.Contract != nil {
 		mapped, _ := r.Contract.Bind(in.args)

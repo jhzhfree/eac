@@ -138,6 +138,12 @@ func (p *restProfile) member(name string) *restProfile {
 	return m
 }
 func (a *App) project(s State, r Release, account string) string {
+	if r.MCP != nil {
+		if f := a.sources[r.Source]; f != nil && f.Account == account {
+			return f.Project
+		}
+		return ""
+	}
 	if r.Contract == nil {
 		return a.Accounts[account].Project
 	}
@@ -311,6 +317,9 @@ func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, wh
 	return rows[0].ID, nil
 }
 func (r Release) accepts(in Input) bool {
+	if r.MCP != nil {
+		return in.Key == "" && r.MCP.MCPArguments(in.args)
+	}
 	if r.Contract == nil {
 		return in.args == nil && in.check(r.Operation)
 	}
@@ -322,7 +331,7 @@ func (r Release) accepts(in Input) bool {
 }
 func (r Release) parseInput(data []byte) (Input, error) {
 	var in Input
-	if r.Contract == nil {
+	if r.Contract == nil && r.MCP == nil {
 		err := decode(bytes.NewReader(data), &in)
 		return in, err
 	}

@@ -65,7 +65,7 @@ func main() {
 	cache := redis.NewClient(options)
 	defer cache.Close()
 	b := &pilot.Backend{Endpoint: os.Getenv("BACKEND"), Environment: env("ENVIRONMENT"), Network: os.Getenv("NETWORK"), Zone: env("ZONE"), Writes: os.Getenv("ENABLE_WRITES") == "yes"}
-	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "") && b.Init() != nil {
+	if (b.Endpoint != "" || os.Getenv("REST_CONNECTORS") == "" && os.Getenv("MCP_SOURCES") == "") && b.Init() != nil {
 		log.Fatal("invalid endpoint")
 	}
 	a := &pilot.App{CredentialDir: os.Getenv("REST_CREDENTIAL_DIR"), StorageKey: env("STORAGE_KEY"), DB: db, Cache: cache, Backend: b, Origin: env("ORIGIN"), Issuer: env("ISSUER"), IDP: env("IDP_INTERNAL"), WebSecret: env("WEB_SECRET"), Audience: env("AUDIENCE"), Scope: os.Getenv("REQUIRED_SCOPE"), Operators: map[string]pilot.Actor{}}

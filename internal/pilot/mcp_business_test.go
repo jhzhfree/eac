@@ -1,0 +1,165 @@
+package pilot
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/redis/go-redis/v9"
+)
+
+func TestBusinessMCP(t *testing.T) {
+	db := isolatedDB(t)
+	ctx := t.Context()
+	cache := os.Getenv("EAC_TEST_REDIS")
+	if cache == "" {
+		t.Skip("isolated Redis")
+	}
+	secret := iam.ID()
+	var calls atomic.Int32
+	var drift atomic.Bool
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp/inventory" || bearer(r) != secret {
+			t.Error("isolation")
+			w.WriteHeader(403)
+			return
+		}
+		var msg struct {
+			Method string
+			Params struct {
+				Name      string
+				Arguments M
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&msg) != nil {
+			t.Error("rpc")
+			return
+		}
+		result := M{}
+		switch msg.Method {
+		case "tools/list":
+			schema := M{"type": "object", "properties": M{"code": M{"type": "string"}}, "required": []string{"code"}, "additionalProperties": false}
+			result["tools"] = []M{{"name": "lookup", "description": "Find stock", "inputSchema": schema, "annotations": M{"readOnlyHint": !drift.Load()}}}
+		case "tools/call":
+			if r.Header.Get("X-EAC-Subject") != "agent" || r.Header.Get("X-EAC-Project") != "ops" || msg.Params.Name != "lookup" || len(msg.Params.Arguments) != 1 {
+				t.Error("scope")
+			}
+			calls.Add(1)
+			item := M{"owner": "agent", "site": "ops", "name": "laptop", "available": 4, "private": "hidden"}
+			if msg.Params.Arguments["code"] == "B" {
+				item["site"] = "other"
+			}
+			data := M{"assets": []M{item}}
+			if msg.Params.Arguments["code"] == "text" {
+				raw, _ := json.Marshal(data)
+				result["content"] = []M{{"type": "text", "text": string(raw)}}
+			} else {
+				result["structuredContent"] = data
+			}
+		default:
+			t.Error("unexpected method")
+		}
+		write(w, 200, M{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	defer upstream.Close()
+	a := App{DB: db, Cache: redis.NewClient(&redis.Options{Addr: cache}), Backend: &Backend{Zone: "local", Environment: "test"}}
+	defer a.Cache.Close()
+	raw, err := os.ReadFile("../../examples/assets/federation.json")
+	if err != nil || a.RegisterSources(string(raw)) == nil {
+		t.Fatal("missing credential")
+	}
+	config := strings.Replace(string(raw), `"stock": {`, `"stock":{"token":"`+secret+`",`, 1)
+	if a.RegisterSources(config) != nil {
+		t.Fatal("config")
+	}
+	f := a.sources["stock"]
+	f.Origin = upstream.URL
+	f.client = upstream.Client()
+	obs, e := f.inspect(ctx)
+	if e != nil {
+		t.Fatal("inspect", e)
+	}
+	s, e := a.state(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := Device{Credential: iam.Credential{PublicKey: "enrolled"}}
+	key := d.Credential.Rotate(time.Now())
+	s.Devices["agent"] = d
+	s.Systems["assets"] = System{Code: "assets", Zone: "local", Environment: "test"}
+	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
+		t.Fatal(e)
+	}
+	version := 0
+	run := func(role string, c Command) string {
+		t.Helper()
+		c.Version = version
+		c.Reason = "test"
+		actor := Actor{role, role}
+		if err := a.checkWriteSupport(ctx, actor, c); err != nil {
+			t.Fatal(c.Action, err)
+		}
+		result, err := a.change(ctx, actor, c)
+		if err != nil {
+			t.Fatal(c.Action, err)
+		}
+		version++
+		return result["id"].(string)
+	}
+
+	m := Manifest{Operation: "list", System: "assets", Tool: "lookup", Service: "inventory", Source: "stock", Description: "Inventory", Pin: obs["pin"].(string)}
+	rev := run("author", Command{Action: "candidate", Manifest: m})
+	run("reviewer", Command{Action: "approve", ID: rev})
+	run("operator", Command{Action: "activate", ID: rev})
+	grant := run("author", Command{Action: "subscribe", Grant: Grant{Release: rev, Instance: "agent", Account: "warehouse", Action: "both", Expires: time.Now().Unix() + 120}})
+	run("reviewer", Command{Action: "grant", ID: grant})
+	handler := a.Handler(t.TempDir())
+	call := func(path, body string, want int) string {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		text := w.Body.String()
+		if w.Code != want || strings.Contains(text, secret) || strings.Contains(text, "hidden") || strings.Contains(text, "ticketId") {
+			t.Errorf("%s status %d expected %d or disclosure", path, w.Code, want)
+		}
+		return text
+	}
+	if !strings.Contains(call("/v1/catalog/inventory", "", 200), "outputSchema") {
+		t.Fatal("schema")
+	}
+	const read = "/v1/call/inventory/lookup"
+	if !strings.Contains(call(read, `{"code":"A"}`, 200), "laptop") {
+		t.Fatal("projection")
+	}
+
+	call(read, `{"code":"A","project":"other"}`, 400)
+	call(read, `{"code":1}`, 400)
+	if !strings.Contains(call("/mcp/inventory", `{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"lookup","arguments":{"code":"text"}}}`, 200), "structuredContent") {
+		t.Fatal("MCP")
+	}
+	if calls.Load() != 2 {
+		t.Fatal("unvalidated call")
+	}
+	call(read, `{"code":"B"}`, 403)
+	call(read, `{"code":"A"}`, 403)
+	if calls.Load() != 3 {
+		t.Fatal("quarantine")
+	}
+	drift.Store(true)
+	if _, err = f.inspect(ctx); err != denied {
+		t.Fatal("write drift")
+	}
+}
