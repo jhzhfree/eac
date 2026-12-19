@@ -85,7 +85,7 @@ func (a *App) transition(ctx context.Context, tx pgx.Tx, s *State, c Command, pr
 	for id, to := range groups {
 		old := s.Releases[id]
 		report := assess(*s, old, next.Contract, "candidate")
-		if e := notifyContract(ctx, tx, old, next.ID, c.Action, report.Risk, to); e != nil {
+		if e := a.notifyContract(ctx, tx, old, next.ID, c.Action, report.Risk, to); e != nil {
 			return 0, unavailable
 		}
 	}

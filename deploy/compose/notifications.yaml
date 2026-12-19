@@ -1,0 +1,6 @@
+services:
+  eac:
+    environment:
+      EAC_NOTICE_CHANNELS: ${EAC_NOTICE_CHANNELS:?set approved channels}
+    volumes:
+      - ${EAC_NOTICE_DIR:?set notification token directory}:/run/eac/notices:ro

@@ -19,7 +19,7 @@ const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS 
  risk text NOT NULL,audience jsonb NOT NULL);
  CREATE INDEX IF NOT EXISTS eac_notice_latest ON eac_notice(created DESC);
  CREATE TABLE IF NOT EXISTS eac_notice_read(notice uuid REFERENCES eac_notice(id),reader text NOT NULL,
- acknowledged timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(notice,reader));
+ acknowledged timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(notice,reader));` + deliverySchema + `
  CREATE TABLE IF NOT EXISTS eac_rotation(
  account text PRIMARY KEY, owner uuid NOT NULL, until_at timestamptz NOT NULL);
  ALTER TABLE control ADD COLUMN IF NOT EXISTS generation uuid NOT NULL DEFAULT gen_random_uuid();

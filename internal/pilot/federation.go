@@ -195,7 +195,7 @@ func (a *App) isolate(ctx context.Context, r Release, next *contract.Spec, reaso
 				to.add(sub)
 			}
 		}
-		if notifyContract(ctx, tx, old, "", "quarantine", report.Risk, to) != nil {
+		if a.notifyContract(ctx, tx, old, "", "quarantine", report.Risk, to) != nil {
 			return unavailable
 		}
 	}

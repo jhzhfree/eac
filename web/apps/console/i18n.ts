@@ -52,6 +52,8 @@ const labels: Record<string, string> = {
   租约连续失败: "Failing lease checks",
   租约撤销积压: "Overdue revocations",
   租约重复失败: "Repeated revocation failures",
+  通知投递失败: "Failed deliveries",
+  通知投递积压: "Delayed deliveries",
   认证方式: "Authentication method",
   审核截止: "Review by",
   在线登记与轮换: "Register or rotate an account",

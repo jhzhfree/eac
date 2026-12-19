@@ -21,13 +21,24 @@ func (to audience) add(g Subscription) {
 		to[iam.Hash(g.Delegate)] = true
 	}
 }
-func notifyContract(ctx context.Context, tx pgx.Tx, old Release, next, kind, risk string, to audience) error {
+func (a *App) notifyContract(ctx context.Context, tx pgx.Tx, old Release, next, kind, risk string, to audience) error {
 	if old.Author != "" {
 		to[iam.Hash(old.Author)] = true
 	}
-	_, e := tx.Exec(ctx, `INSERT INTO eac_notice(system,kind,tool,previous,revision,risk,audience)
- VALUES($1,$2,$3,$4,$5,$6,$7)`, old.System, kind, old.key(), old.ID, next, risk, to)
-	return e
+	var id string
+	e := tx.QueryRow(ctx, `INSERT INTO eac_notice(system,kind,tool,previous,revision,risk,audience)
+ VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`, old.System, kind, old.key(), old.ID, next, risk, to).Scan(&id)
+	if e != nil {
+		return e
+	}
+	for name, c := range a.channels {
+		if c.System == old.System {
+			if _, e = tx.Exec(ctx, "INSERT INTO eac_delivery(notice,channel,pin) VALUES($1,$2,$3)", id, name, digest(c)); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
 }
 
 const visibleNotice = `(n.system=$1 OR $1='') AND ($2::boolean OR n.audience ? $3)`

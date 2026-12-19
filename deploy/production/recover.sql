@@ -1,7 +1,9 @@
 -- Quarantine a restored database. Never reopen a snapshot on its original sessions.
 BEGIN;
-LOCK TABLE control,calls,eac_connection,eac_rotation,eac_guard IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE control,calls,eac_connection,eac_rotation,eac_delivery,eac_guard IN ACCESS EXCLUSIVE MODE;
 DELETE FROM eac_rotation;
+-- Restored delivery rows may already have been sent. Require manual review.
+UPDATE eac_delivery SET attempts=6,owner='',due=clock_timestamp() WHERE sent IS NULL;
 UPDATE eac_guard SET ready=false,epoch=gen_random_uuid()::text;
 -- The snapshot may predate revocations. Suspend all restored machines, including JWT bindings.
 UPDATE control SET data=data || jsonb_build_object(

@@ -79,6 +79,7 @@ type Command struct {
 	Grant                                            Grant
 }
 type App struct {
+	channels                                        map[string]*deliveryChannel
 	documents                                       map[string]*documentSource
 	bao                                             *baoClient
 	CredentialDir                                   string

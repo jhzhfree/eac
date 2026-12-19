@@ -75,6 +75,9 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	if raw := os.Getenv("EAC_NOTICE_CHANNELS"); raw != "" && a.RegisterChannels(raw) != nil {
+		log.Fatal("invalid notification channels")
+	}
 	if raw := os.Getenv("EAC_OPENAPI_SOURCES"); raw != "" && a.RegisterDocuments(raw) != nil {
 		log.Fatal("invalid OpenAPI sources")
 	}
@@ -167,7 +170,10 @@ func main() {
 		go func() { defer close(finished); a.RunLeaseCleanup(ctxWorker) }()
 		maintained := make(chan struct{})
 		go func() { defer close(maintained); a.RunMaintenance(ctxWorker) }()
+		delivered := make(chan struct{})
+		go func() { defer close(delivered); a.RunDeliveries(ctxWorker) }()
 		a.RunJobs(ctxWorker)
+		<-delivered
 		<-maintained
 		<-finished
 	}()
