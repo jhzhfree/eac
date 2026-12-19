@@ -635,7 +635,8 @@ onMounted(() => {
         ><button @click="logout">{{ t("退出") }}</button>
       </header>
       <Notices
-        :key="data.actor.ID"
+        :key="data.actor.ID + data.actor.Role"
+        :role="data.actor.Role"
         :api="request"
         @open="
           (target) => {

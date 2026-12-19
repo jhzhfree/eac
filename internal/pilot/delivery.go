@@ -21,6 +21,9 @@ const deliverySchema = `CREATE TABLE IF NOT EXISTS eac_delivery(
  notice uuid REFERENCES eac_notice(id),channel text NOT NULL,pin text NOT NULL,
  due timestamptz NOT NULL DEFAULT clock_timestamp(), attempts integer NOT NULL DEFAULT 0,
  owner text NOT NULL DEFAULT '', sent timestamptz, PRIMARY KEY(notice,channel));
+ -- Pre-upgrade rows may have been quarantined by disaster recovery.
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 1;
+ ALTER TABLE eac_delivery ALTER COLUMN generation SET DEFAULT 0;
  CREATE INDEX IF NOT EXISTS eac_delivery_due ON eac_delivery(due) WHERE sent IS NULL;`
 
 type deliveryChannel struct {
@@ -113,6 +116,9 @@ func (c *deliveryChannel) send(ctx context.Context, m noticeMessage) bool {
 }
 
 func (a *App) deliverOne(ctx context.Context) (bool, error) {
+	if e := a.compensateDelivery(ctx); e != nil {
+		return false, e
+	}
 	var msg noticeMessage
 	var name, pin string
 	owner := iam.ID()

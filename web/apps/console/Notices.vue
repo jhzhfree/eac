@@ -14,12 +14,43 @@ interface Notice {
   unread: boolean;
 }
 const props = defineProps<{
+  role: string;
   api: (path: string, body?: unknown) => Promise<unknown>;
 }>();
 const emit = defineEmits<{ open: [page: string] }>();
 const feed = ref<{ items: Notice[]; unread: number }>({ items: [], unread: 0 });
 const failed = ref(false),
   busy = ref(false);
+interface Failure {
+  notice: string;
+  channel: string;
+  generation: number;
+  system: string;
+  tool: string;
+  revision: string;
+  due: string;
+}
+const failures = ref<Failure[]>([]),
+  offset = ref(0),
+  queued = ref(false);
+const delivery = "/admin/v1/deliveries";
+async function retry(row: Failure) {
+  const reason = prompt(t("重投原因（请勿填写密钥）"))?.trim();
+  if (!reason || busy.value) return;
+  busy.value = true;
+  queued.value = false;
+  try {
+    const { notice, channel, generation } = row;
+    await props.api(delivery, { notice, channel, generation, reason });
+    queued.value = true;
+  } catch {
+    failed.value = true;
+    return;
+  } finally {
+    busy.value = false;
+  }
+  await refresh();
+}
 const endpoint = "/admin/v1/notifications";
 const kinds: Record<string, string> = {
   quarantine: "已隔离",
@@ -40,6 +71,13 @@ async function refresh(id?: string) {
     const result = (await props.api(endpoint)) as typeof feed.value;
     if (!Array.isArray(result?.items)) throw Error();
     feed.value = result;
+    if (["operator", "auditor"].includes(props.role)) {
+      const data = (await props.api(delivery + "?offset=" + offset.value)) as {
+        items: Failure[];
+      };
+      if (!Array.isArray(data?.items)) throw Error();
+      failures.value = data.items;
+    }
     failed.value = false;
   } catch {
     failed.value = true;
@@ -62,6 +100,41 @@ onUnmounted(() => window.clearInterval(timer));
       <span v-if="failed">{{ t("通知加载失败") }}</span>
     </summary>
     <button :disabled="busy" @click="refresh()">{{ t("更新通知") }}</button>
+    <section v-if="failures.length || offset || queued">
+      <h3>{{ t("投递失败") }}</h3>
+      <p v-if="queued" role="status">{{ t("重投已入队") }}</p>
+      <article v-for="row in failures" :key="row.notice + row.channel">
+        <b>{{ row.system }} / {{ row.tool }} · {{ row.channel }}</b>
+        <p>
+          {{ new Date(row.due).toLocaleString() }} · {{ t("重投轮次") }}
+          {{ row.generation }}
+        </p>
+        <code>{{ row.notice }}</code> → <code>{{ row.revision }}</code>
+        <button v-if="role === 'operator'" :disabled="busy" @click="retry(row)">
+          {{ t("人工重投") }}
+        </button>
+      </article>
+      <button
+        v-if="offset"
+        :disabled="busy"
+        @click="
+          offset -= 50;
+          refresh();
+        "
+      >
+        {{ t("上一页") }}
+      </button>
+      <button
+        v-if="failures.length === 50"
+        :disabled="busy"
+        @click="
+          offset += 50;
+          refresh();
+        "
+      >
+        {{ t("下一页") }}
+      </button>
+    </section>
     <article v-for="n in feed.items" :key="n.id">
       <b
         >{{ n.system }} / {{ n.tool }} · {{ t(kinds[n.kind] ?? n.kind) }} ·

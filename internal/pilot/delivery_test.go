@@ -113,4 +113,60 @@ func TestChannelOutbox(t *testing.T) {
 	if hooks.Load() != 2 || bots.Load() != 2 {
 		t.Fatal("configuration drift")
 	}
+	var id string
+	if e := a.DB.QueryRow(ctx, `UPDATE eac_delivery SET attempts=6,due=now()-interval '11 minutes' WHERE sent IS NULL AND channel='hook' RETURNING notice::text`).Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	run()
+	if hooks.Load() != 2 {
+		t.Fatal("pin drift")
+	}
+	a.channels["hook"].Path = "/notify"
+	run()
+	if hooks.Load() != 3 {
+		t.Fatal("missing automatic compensation")
+	}
+	enqueue(true)
+	if e := a.DB.QueryRow(ctx, `UPDATE eac_delivery SET generation=1,attempts=6,due=now()-interval '11 minutes' WHERE sent IS NULL AND channel='hook' RETURNING notice::text`).Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	run()
+	if hooks.Load() != 3 {
+		t.Fatal("unbounded retries")
+	}
+	a.Users = map[string]string{"outside": "operator@other", "ops": "operator@assets"}
+	list, e := a.deliveries(httptest.NewRequest("GET", "/", nil), Actor{"ops", "auditor"})
+	data, _ := json.Marshal(list)
+	if e != nil || !strings.Contains(string(data), id) || strings.Contains(string(data), secret) {
+		t.Fatal("list", e)
+	}
+	replay := func(u Actor) error {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(`{"notice":"`+id+`","channel":"hook","generation":1,"reason":"repaired"}`))
+		_, e := a.deliveries(r, u)
+		return e
+	}
+	ops := Actor{"ops", "operator"}
+	if replay(Actor{"outside", "operator"}) != denied || replay(Actor{"audit", "auditor"}) != denied {
+		t.Fatal("scope")
+	}
+	a.channels["hook"].Path = "/changed"
+	if replay(ops) != conflict {
+		t.Fatal("pin")
+	}
+	a.channels["hook"].Path = "/notify"
+	result := make(chan error, 2)
+	for range 2 {
+		go func() { result <- replay(ops) }()
+	}
+	x, y := <-result, <-result
+	if !(x == nil && y == conflict || x == conflict && y == nil) {
+		t.Fatal("replay", x, y)
+	}
+	run()
+	if hooks.Load() != 4 || replay(ops) != conflict {
+		t.Fatal("duplicate")
+	}
+	if e = a.DB.QueryRow(ctx, `SELECT count(*) FROM events WHERE action IN ('contract.redeliver','contract.compensate')`).Scan(&n); e != nil || n != 2 {
+		t.Fatal("audit", e, n)
+	}
 }

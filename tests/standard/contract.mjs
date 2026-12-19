@@ -31,6 +31,7 @@ try {
         viewport: { width: 390, height: 844 },
     });
     page.setDefaultTimeout(5000);
+    let retried = false;
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const commands = [];
@@ -55,6 +56,34 @@ try {
                         },
                     ],
                 });
+            if (path.includes("/deliveries")) {
+                if (req.method() === "POST") {
+                    assert.deepEqual(req.postDataJSON(), {
+                        notice: "alert",
+                        channel: "hook",
+                        reason: "fixed",
+                        generation: 2,
+                    });
+                    retried = true;
+                }
+                return route.fulfill({
+                    json: {
+                        items: retried
+                            ? []
+                            : [
+                                  {
+                                      notice: "alert",
+                                      channel: "hook",
+                                      generation: 2,
+                                      system: "assets",
+                                      tool: "lookup",
+                                      revision: "new",
+                                      due: new Date().toISOString(),
+                                  },
+                              ],
+                    },
+                });
+            }
             if (path.endsWith("/notifications")) {
                 if (req.method() === "POST") {
                     assert.equal(req.postDataJSON().id, "notice");
@@ -265,7 +294,13 @@ try {
     await page.reload();
     await page.getByText("Lease reconciliation · local / west").waitFor();
     state.leaseMonitor = false;
-    page.on("dialog", (d) => d.accept());
+    page.on("dialog", (d) =>
+        d.accept(d.type() === "prompt" ? "fixed" : undefined),
+    );
+    await page.getByText("Contract notifications · Unread 1").click();
+    await click("Redeliver");
+    await page.getByText("Redelivery queued").waitFor();
+    assert.ok(retried);
     await Promise.all([
         page.waitForResponse("**/admin/v1/commands"),
         click("Disable"),
