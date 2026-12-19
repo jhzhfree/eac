@@ -71,9 +71,10 @@ export EVENTS_PASSPHRASE=/secure/audit.pass CONFIG_PASSPHRASE=/secure/config.pas
 export CONFIG_BUNDLE=/secure/settings.tar
 ```
 
+- **停写与数据库权限**。按 [P4.5 操作说明](P4.5-release.md) 停止双库写入、DDL、序列更新及配置变更，排空跨库流程。使用直连同一主库的稳定会话，禁止事务池化或读写分流。两个源库的备份角色均需能对所有用户普通表和分区表加 SHARE 锁，预留导出连接、锁表容量及空闲事务时限。遇锁冲突时停止本次备份，在维护窗口重新执行。核对新清单 barrier 为 `paired-share-v1`，旧备份不能证明双库同时停写。
 - **备份**。暂停 Casdoor 配置写入，摘流并排空任务，DBA 执行 `UPDATE eac_guard SET ready=false WHERE id=1`，停网关。记录共同时间点、签名密钥版本、业务库与身份库 WAL 水位。运行 `python3 deploy/production/vault.py backup /vault/checkpoint01` 和 `verify-backup /vault/checkpoint01`。工具分别加密两个逻辑导出和配置包，用 Ed25519 签名摘要清单。配置包由部署者准备，必须包含配置和密钥引用，私钥与解密口令独立存储。逻辑检查点不能代替连续 WAL 归档。
 - **恢复前核对**。按 [P4.4 恢复步骤](P4.4-release.md) 提供含时区的实际故障时间。恢复命令追加 `--incident-at "$INCIDENT_ISO8601"` 才会强制检查 15 分钟窗口与备份完成时间。核查两库 WAL、撤权证据及配置版本。
 - **恢复**。将两个 DB 变量指向与原库隔离的空库，停止全部消费者，确认恢复点新鲜度及签名来源。运行 `python3 deploy/production/vault.py restore /vault/checkpoint01 --config-out /secure/restored.tar`。失败时保留隔离，重新准备空库。先执行角色复核，补放最新的 Casdoor 禁用名单和客户端撤销，重新签发敏感凭据。工具冻结全部历史实例、清除旧密钥和活动路由、撤销授权及业务令牌，取消未执行任务。恢复后以新实例号重新登记，策略、修订及授权重新核准。
-- **对账**。使用独立只读业务库按 request_id、account、project、requester 核对单号，保存可验证的证据。在同一个隔离 psql 会话准备 [receipts.sql](../deploy/production/receipts.sql) 要求的临时 evidence 表，按已验证的项目与账号设置 eac.verified_project 和 eac.verified_account，执行脚本。无匹配时保留 UNKNOWN，不重发。其他不确定状态须由运维和业务方联合审查。核对新旧系统间撤权、未决写入和新增调用的差额，重建缓存并复测。activate.sql 遇到未决调用会拒绝开闸。开闸时 epoch 更换，旧副本必须重启。
+- **对账**。使用独立只读业务库按 request_id、account、project、requester 核对单号，保存可验证的证据。在同一个隔离 psql 会话准备 [receipts.sql](../deploy/production/receipts.sql) 要求的临时 evidence 表，按已验证的项目与账号设置 eac.verified_project 和 eac.verified_account，执行脚本。无匹配时保留 UNKNOWN，不重发。其他不确定状态须由运维和业务方联合审查。核对新旧系统间撤权、未决写入和新增调用的差额，重建缓存并复测。恢复时业务库账号须有创建 schema 的权限，保留名称 `eac_restore_pending`。activate.sql 检出此标记或未决调用时拒绝开闸。禁止手工清除标记，失败时在全新空库重做。开闸时 epoch 更换，旧副本必须重启。
 - **审计**。使用独立归档账号运行 `python3 deploy/production/vault.py archive /archive/batch01`，复制到独立不可变存储。使用 `verify-archive /archive/batch01` 验签并恢复到临时表逐字段比对。归档目标和临时目录都应加密。法务保留由 DBA 在 eac_legal_hold 指定 seq 与 case_ref。授权维护人员在确认异地副本可恢复后，使用数据库所有者执行 `prune /archive/batch01 --days 180`。只删除签名快照覆盖且超过期限的可删事件，跳过未决调用和保留项，写入删除证据。归档、导出与备份本身的到期清理由独立存储策略执行。
 - **结果**。当前下载引用有效 10 分钟，到期释放密文。请求密文按 P2 规则清理。幂等键、回执及未决调用独立保留，禁止将结果清理等同于释放业务写入键。客户要求的 7 天业务结果策略需另行调整和验证。
