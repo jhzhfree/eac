@@ -46,6 +46,14 @@ set -- "$pg"
 if [ "$network" = 1 ]; then
     set -- -v "$root/pin:/pin:ro" --entrypoint /pin "$pg" "$services" /usr/local/bin/postgres
 fi
+case "${EAC_DB_PROFILE:-default}" in
+    default) ;;
+    steady)
+        # Spread dirty page writes over a larger budget without relaxing durability.
+        set -- "$@" -c shared_buffers=512MB -c max_wal_size=4GB -c checkpoint_timeout=15min \
+            -c checkpoint_completion_target=0.95 -c log_checkpoints=on ;;
+    *) echo 'unknown database profile' >&2; exit 2 ;;
+esac
 docker run -d --rm --network "$id" --network-alias db --name "$id-db" -v "$data" "$@" \
     -c 'listen_addresses=*' -c track_wal_io_timing=on >/dev/null
 for i in $(seq 1 30); do
@@ -53,6 +61,9 @@ for i in $(seq 1 30); do
     sleep 1
 done
 sql(){ docker exec -i "$id-db" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+sql -Atc "SELECT name||'='||setting||coalesce(unit,'') FROM pg_settings WHERE name IN
+ ('checkpoint_timeout','checkpoint_completion_target','max_wal_size','shared_buffers','fsync','synchronous_commit')
+ ORDER BY name"
 password=$(openssl rand -hex 24)
 printf "ALTER ROLE postgres PASSWORD '%s';\n" "$password" | sql
 docker exec "$id-db" /bin/sh -c 'echo "host all all samenet scram-sha-256" >> "$PGDATA/pg_hba.conf"'
@@ -81,4 +92,5 @@ docker run --rm --network "$id" --name "$id-load" -v "$root/bench:/bench:ro" \
     -e EAC_RPS -e EAC_CATCHUP_RPS -e EAC_PACE -e GOMAXPROCS=1 -e GOGC=200 "$@" -test.timeout=130m -test.v \
     -test.run '^(TestReplicaTraffic|TestSnapshotQueue)$' || rc=$?
 sql -c "SELECT wal_write,wal_sync,wal_write_time,wal_sync_time FROM pg_stat_wal"
+sql -c "SELECT num_timed,num_requested,write_time,sync_time,buffers_written FROM pg_stat_checkpointer"
 exit "$rc"
