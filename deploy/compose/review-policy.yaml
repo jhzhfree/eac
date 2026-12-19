@@ -1,0 +1,6 @@
+services:
+  eac:
+    environment:
+      EAC_REVIEW_POLICY_FILE: /etc/eac/review-policy.json
+    volumes:
+      - ${EAC_REVIEW_POLICY_PATH:?set absolute policy file}:/etc/eac/review-policy.json:ro

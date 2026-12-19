@@ -1,10 +1,13 @@
 package pilot
 
 import (
-	"github.com/jhzhfree/eac/internal/iam"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jhzhfree/eac/internal/iam"
 )
 
 func TestBatchReview(t *testing.T) {
@@ -189,6 +192,31 @@ func TestReviewGrades(t *testing.T) {
 		t.Fatal("canary missing acknowledgment")
 	}
 	c.RiskAccepted = true
+	file, _ := filepath.Abs("../../deploy/review-policy.example.json")
+	if a.LoadReviewPolicy(file) != nil {
+		t.Fatal("policy")
+	}
+	custom := s
+	if _, e = a.apply(&custom, u, c, now); e != conflict {
+		t.Fatal("missing preview")
+	}
+	c.ReviewSelection = a.decision(&custom, []string{"sub"}, now).Selection
+	if _, e = a.apply(&custom, u, c, now); e != nil {
+		t.Fatal(e)
+	}
+	vote := custom.Grants["sub"].Vote
+	if vote == nil || vote.Until != now.Unix()+900 || custom.Grants["sub"].Status != "pending" {
+		t.Fatal("dual approval")
+	}
+	a.reviewRules.VoteMinutes = 12
+	if a.decision(&custom, []string{"sub"}, now).Stage != "first" {
+		t.Fatal("stale vote")
+	}
+	if _, e = a.apply(&custom, Actor{"second", "reviewer"}, c, now); e != conflict {
+		t.Fatal("stale preview")
+	}
+	a.reviewRules = reviewRules{}
+	c.ReviewSelection = ""
 	copyState := s
 	if out, e := a.apply(&copyState, u, c, now); e != nil || out["decision"].(reviewDecision).Risk != "medium" || copyState.Grants["sub"].Status != "approved" {
 		t.Fatal("medium", e)
@@ -198,5 +226,24 @@ func TestReviewGrades(t *testing.T) {
 	c.RiskAccepted = false
 	if out, e := a.apply(&s, u, c, now); e != nil || out["decision"].(reviewDecision).Risk != "low" || s.Grants["sub"].Status != "approved" {
 		t.Fatal("low", e)
+	}
+}
+
+func TestReviewPolicyFile(t *testing.T) {
+	file, _ := filepath.Abs("../../deploy/review-policy.example.json")
+	raw, e := os.ReadFile(file)
+	a := App{}
+	if e != nil || a.LoadReviewPolicy(file) != nil {
+		t.Fatal("load")
+	}
+	p := a.rules()
+	if p.classify("finance", "unchanged", false, false, false, false) != "high" || p.classify("assets", "additive", false, false, false, false) != "medium" || p.classify("assets", "unchanged", false, false, false, true) != "high" || p.classify("assets", "unchanged", true, false, false, false) != "high" {
+		t.Fatal("risk floors")
+	}
+	path := t.TempDir() + "/policy"
+	for _, bad := range []string{`{}`, `{"extra":1,` + string(raw)[1:], `{"minimum":"high",` + string(raw)[1:], strings.Replace(string(raw), "15", "31", 1), strings.Replace(string(raw), `"canary": "medium"`, `"canary": "low"`, 1), strings.Replace(string(raw), "finance", "bad system", 1)} {
+		if os.WriteFile(path, []byte(bad), 0600) != nil || a.LoadReviewPolicy(path) == nil {
+			t.Fatal("unsafe policy", bad)
+		}
 	}
 }

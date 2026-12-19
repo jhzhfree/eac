@@ -75,6 +75,9 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	if path := os.Getenv("EAC_REVIEW_POLICY_FILE"); path != "" && a.LoadReviewPolicy(path) != nil {
+		log.Fatal("invalid review policy")
+	}
 	if endpoint := os.Getenv("EAC_ALERTMANAGER_URL"); endpoint != "" {
 		if a.RegisterAlertmanager(endpoint, os.Getenv("EAC_ALERTMANAGER_NETWORK"), os.Getenv("EAC_ALERTMANAGER_TOKEN_FILE")) != nil {
 			log.Fatal("invalid alertmanager")

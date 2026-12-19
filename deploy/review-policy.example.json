@@ -1,0 +1,9 @@
+{
+  "minimum": "low",
+  "additive": "medium",
+  "canary": "medium",
+  "remote": "high",
+  "dualFrom": "medium",
+  "voteMinutes": 15,
+  "systems": { "finance": "high" }
+}

@@ -67,6 +67,7 @@ type State struct {
 	Blocked         map[string]bool
 }
 type Command struct {
+	ReviewSelection                                  string            `json:"reviewSelection,omitempty"`
 	RiskAccepted                                     bool              `json:"riskAccepted,omitempty"`
 	Targets                                          map[string]string `json:"targets,omitempty"`
 	IDs                                              []string          `json:"ids,omitempty"`
@@ -85,6 +86,7 @@ type Command struct {
 type App struct {
 	MetricsTokenFile                                string
 	manager                                         *alertClient
+	reviewRules                                     reviewRules
 	channels                                        map[string]*deliveryChannel
 	documents                                       map[string]*documentSource
 	bao                                             *baoClient

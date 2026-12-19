@@ -77,7 +77,14 @@ try {
                 return route.fulfill({
                     json: {
                         version: q.Version,
-                        decision: { risk: "high", stage: "first", required: 2 },
+                        decision: {
+                            policy: "policy-test",
+                            voteMinutes: 15,
+                            selection: "selection-test",
+                            risk: "high",
+                            stage: "first",
+                            required: 2,
+                        },
                         instances: 2,
                         accounts: 1,
                         localApprovalAllowed: true,
@@ -493,6 +500,7 @@ try {
     ]);
     assert.equal(commands.at(-1).Action, "reapprove");
     assert.equal(commands.at(-1).riskAccepted, true);
+    assert.equal(commands.at(-1).reviewSelection, "selection-test");
     assert.equal(commands.at(-1).ID, "followup");
     assert.equal(commands.at(-1).Grant.Release, "new");
     state.state.Grants.second = {

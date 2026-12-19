@@ -181,6 +181,8 @@ const revisions = computed(() => [
   ...new Set(Object.values(reviewTargets.value)),
 ]);
 interface Decision {
+  policy: string;
+  voteMinutes: number;
   risk: "low" | "medium" | "high";
   stage: "single" | "first" | "second";
   required: number;
@@ -190,8 +192,8 @@ interface Decision {
 const riskLabels = { low: "低风险", medium: "中风险", high: "高风险" };
 const stageLabels = {
   single: "单人审批",
-  first: "高风险首审，需另一名审核员复核",
-  second: "高风险终审，批准后生效",
+  first: "首审，需另一名审核员复核",
+  second: "终审，批准后生效",
 };
 interface ReviewImpact {
   decision: Decision;
@@ -584,6 +586,7 @@ function command(Action: string, ID = "", fields: object = {}) {
       ...fields,
     };
     let riskAccepted = false;
+    let reviewSelection: string | undefined;
     if (Action === "batchReapprove" || Action === "reapprove") {
       const query =
         Action === "reapprove"
@@ -596,7 +599,9 @@ function command(Action: string, ID = "", fields: object = {}) {
       if (!report.localApprovalAllowed || report.version !== body.Version)
         throw Error(t("当前选择未通过批准校验"));
       const d = report.decision;
+      reviewSelection = d.selection;
       const description = [
+        t("复审策略") + " " + d.policy.slice(0, 12),
         t(riskLabels[d.risk]),
         t(stageLabels[d.stage]),
         ...report.pairs.map(
@@ -610,6 +615,7 @@ function command(Action: string, ID = "", fields: object = {}) {
     const out = (await request("/admin/v1/commands", {
       ...body,
       riskAccepted,
+      reviewSelection,
     })) as {
       decision?: Decision;
       invitation?: string;
@@ -1298,6 +1304,13 @@ onMounted(() => {
             <p>
               {{ t(riskLabels[preview.decision.risk]) }} ·
               {{ t(stageLabels[preview.decision.stage]) }}
+            </p>
+            <p>
+              {{ t("复审策略") }} {{ preview.decision.policy.slice(0, 12) }}
+              <span v-if="preview.decision.required === 2">
+                · {{ t("首审有效期（分钟）") }}
+                {{ preview.decision.voteMinutes }}</span
+              >
             </p>
             <b
               >{{ t("关联实例数") }} {{ preview.instances }} ·
