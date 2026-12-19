@@ -24,10 +24,15 @@ const deliverySchema = `CREATE TABLE IF NOT EXISTS eac_delivery(
  -- Pre-upgrade rows may have been quarantined by disaster recovery.
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 1;
  ALTER TABLE eac_delivery ALTER COLUMN generation SET DEFAULT 0;
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS confirmation text;
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_hash text;
+ CREATE UNIQUE INDEX IF NOT EXISTS eac_delivery_receipt ON eac_delivery(channel,receipt_hash) WHERE receipt_hash IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS eac_delivery_sent ON eac_delivery(sent DESC) WHERE sent IS NOT NULL;
  CREATE INDEX IF NOT EXISTS eac_delivery_due ON eac_delivery(due) WHERE sent IS NULL;`
 
 type deliveryChannel struct {
 	Kind, System, Endpoint, Network, Path, TokenFile string
+	RequireReceipt                                   bool `json:"requireReceipt,omitempty"`
 	backend                                          *Backend
 }
 
@@ -48,7 +53,7 @@ func (a *App) RegisterChannels(raw string) error {
 				return invalid
 			}
 		case "feishu":
-			if c.Endpoint != "https://open.feishu.cn" || c.Path != "" {
+			if c.RequireReceipt || c.Endpoint != "https://open.feishu.cn" || c.Path != "" {
 				return invalid
 			}
 		default:
@@ -74,23 +79,23 @@ type noticeMessage struct {
 	Risk     string `json:"risk"`
 }
 
-func (c *deliveryChannel) send(ctx context.Context, m noticeMessage) bool {
+func (c *deliveryChannel) send(ctx context.Context, m noticeMessage) (string, string) {
 	token, e := tokenFile(c.TokenFile)
 	if e != nil {
-		return false
+		return "", ""
 	}
 	path := c.Path
 	payload, _ := json.Marshal(m)
 	if c.Kind == "feishu" {
 		if !leaseSuffix.MatchString(token) {
-			return false
+			return "", ""
 		}
 		path = "/open-apis/bot/v2/hook/" + token
 		payload, _ = json.Marshal(M{"msg_type": "text", "content": M{"text": strings.Join([]string{"EAC", m.System, m.Tool, m.Kind, m.Risk, m.Previous, "->", m.Revision, m.ID}, " ")}})
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", c.backend.Endpoint+path, bytes.NewReader(payload))
 	if e != nil {
-		return false
+		return "", ""
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", m.ID)
@@ -99,20 +104,26 @@ func (c *deliveryChannel) send(ctx context.Context, m noticeMessage) bool {
 	}
 	resp, e := c.backend.Execute(req)
 	if e != nil {
-		return false
+		return "", ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
+		return "", ""
 	}
 	if c.Kind == "webhook" {
-		return true
+		if !c.RequireReceipt {
+			return "http", ""
+		}
+		return verifyReceipt(resp.Body, m.ID)
 	}
 	var result struct {
 		Code *int `json:"code"`
 	}
 	data, e := io.ReadAll(io.LimitReader(resp.Body, 4097))
-	return e == nil && len(data) <= 4096 && json.Unmarshal(data, &result) == nil && result.Code != nil && *result.Code == 0
+	if e == nil && len(data) <= 4096 && json.Unmarshal(data, &result) == nil && result.Code != nil && *result.Code == 0 {
+		return "feishu", ""
+	}
+	return "", ""
 }
 
 func (a *App) deliverOne(ctx context.Context) (bool, error) {
@@ -135,10 +146,15 @@ func (a *App) deliverOne(ctx context.Context) (bool, error) {
 		return false, unavailable
 	}
 	ch := a.channels[name]
-	ok := ch != nil && ch.System == msg.System && pin == digest(ch) && ch.send(ctx, msg)
+	var confirmation, receipt string
+	if ch != nil && ch.System == msg.System && pin == digest(ch) {
+		confirmation, receipt = ch.send(ctx, msg)
+	}
+	ok := confirmation != ""
 	tag, e := a.DB.Exec(ctx, `UPDATE eac_delivery SET sent=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END,
+ confirmation=nullif($5::text,''),receipt_hash=nullif($6::text,''),
  due=clock_timestamp()+CASE WHEN attempts>=6 THEN interval '0' ELSE interval '5 seconds'*(1 << attempts) END,owner=''
- WHERE notice=$1 AND channel=$2 AND owner=$3`, msg.ID, name, owner, ok)
+ WHERE notice=$1 AND channel=$2 AND owner=$3 AND sent IS NULL`, msg.ID, name, owner, ok, confirmation, receipt)
 	if e != nil || tag.RowsAffected() != 1 {
 		return false, unavailable
 	}
@@ -175,4 +191,22 @@ func (a *App) RunDeliveries(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// Contract-aware receivers acknowledge an immutable notice ID. Persist only
+// a digest of the opaque receipt, never the remote response body.
+func verifyReceipt(body io.Reader, id string) (string, string) {
+	var ack struct {
+		ID        string `json:"id"`
+		Receipt   string `json:"receipt"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	data, e := io.ReadAll(io.LimitReader(body, 4097))
+	if e != nil || len(data) > 4096 || !contract.Unique(data, false) || decode(bytes.NewReader(data), &ack) != nil || ack.ID != id || !leaseSuffix.MatchString(ack.Receipt) {
+		return "", ""
+	}
+	if ack.Duplicate {
+		return "duplicate", iam.Hash(ack.Receipt)
+	}
+	return "confirmed", iam.Hash(ack.Receipt)
 }

@@ -56,6 +56,25 @@ try {
                         },
                     ],
                 });
+            if (
+                path.includes("/deliveries") &&
+                req.url().includes("status=sent")
+            )
+                return route.fulfill({
+                    json: {
+                        items: [
+                            {
+                                notice: "alert",
+                                system: "assets",
+                                sent: new Date().toISOString(),
+                                tool: "lookup",
+                                confirmation: "duplicate",
+                                receiptHash: "test-digest",
+                                channel: "hook",
+                            },
+                        ],
+                    },
+                });
             if (path.includes("/deliveries")) {
                 if (req.method() === "POST") {
                     assert.deepEqual(req.postDataJSON(), {
@@ -301,6 +320,9 @@ try {
     await click("Redeliver");
     await page.getByText("Redelivery queued").waitFor();
     assert.ok(retried);
+    await click("Delivery receipts");
+    await page.getByText("test-digest").waitFor();
+    await click("Hide receipts");
     await Promise.all([
         page.waitForResponse("**/admin/v1/commands"),
         click("Disable"),

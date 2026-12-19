@@ -33,6 +33,39 @@ interface Failure {
 const failures = ref<Failure[]>([]),
   offset = ref(0),
   queued = ref(false);
+interface Receipt extends Failure {
+  sent: string;
+  confirmation: string;
+  receiptHash?: string;
+}
+const receipts = ref<Receipt[]>([]),
+  receiptPage = ref(0),
+  showReceipts = ref(false);
+const labels: Record<string, string> = {
+  confirmed: "业务回执",
+  duplicate: "重复已确认",
+  http: "HTTP 已接收",
+  feishu: "飞书已接收",
+  legacy: "历史投递",
+};
+async function loadReceipts(page: number) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    const data = (await props.api(
+      delivery + "?status=sent&offset=" + page * 50,
+    )) as { items: Receipt[] };
+    if (!Array.isArray(data.items)) throw Error();
+    receipts.value = data.items;
+    receiptPage.value = page;
+    showReceipts.value = true;
+    failed.value = false;
+  } catch {
+    failed.value = true;
+  } finally {
+    busy.value = false;
+  }
+}
 const delivery = "/admin/v1/deliveries";
 async function retry(row: Failure) {
   const reason = prompt(t("重投原因（请勿填写密钥）"))?.trim();
@@ -100,6 +133,42 @@ onUnmounted(() => window.clearInterval(timer));
       <span v-if="failed">{{ t("通知加载失败") }}</span>
     </summary>
     <button :disabled="busy" @click="refresh()">{{ t("更新通知") }}</button>
+    <button
+      v-if="role === 'operator' || role === 'auditor'"
+      :disabled="busy"
+      @click="loadReceipts(0)"
+    >
+      {{ t("投递回执") }}
+    </button>
+    <section v-if="showReceipts">
+      <p v-if="!receipts.length">{{ t("暂无回执") }}</p>
+      <article v-for="row in receipts" :key="row.notice + row.channel">
+        <b
+          >{{ row.system }} / {{ row.tool }} · {{ row.channel }} ·
+          {{ t(labels[row.confirmation] ?? row.confirmation) }}</b
+        >
+        <p>{{ new Date(row.sent).toLocaleString() }}</p>
+        <code>{{ row.notice }}</code>
+        <p v-if="row.receiptHash">
+          {{ t("回执摘要") }} · <code>{{ row.receiptHash }}</code>
+        </p>
+      </article>
+      <button
+        v-if="receiptPage"
+        :disabled="busy"
+        @click="loadReceipts(receiptPage - 1)"
+      >
+        {{ t("上一页") }}
+      </button>
+      <button
+        v-if="receipts.length === 50"
+        :disabled="busy"
+        @click="loadReceipts(receiptPage + 1)"
+      >
+        {{ t("下一页") }}
+      </button>
+      <button @click="showReceipts = false">{{ t("收起回执") }}</button>
+    </section>
     <section v-if="failures.length || offset || queued">
       <h3>{{ t("投递失败") }}</h3>
       <p v-if="queued" role="status">{{ t("重投已入队") }}</p>

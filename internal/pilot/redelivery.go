@@ -49,6 +49,22 @@ func (a *App) deliveries(r *http.Request, u Actor) (M, error) {
 				return nil, invalid
 			}
 		}
+		if status := r.URL.Query().Get("status"); status != "" {
+			if status != "sent" {
+				return nil, invalid
+			}
+			var records json.RawMessage
+			e := a.DB.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (
+ SELECT d.notice,d.channel,n.system,n.tool,n.revision,d.sent,d.generation,
+ coalesce(d.confirmation,'legacy') AS confirmation,d.receipt_hash AS "receiptHash"
+ FROM eac_delivery d JOIN eac_notice n ON n.id=d.notice
+ WHERE d.sent IS NOT NULL AND ($1='' OR n.system=$1)
+ ORDER BY d.sent DESC,d.notice,d.channel LIMIT 50 OFFSET $2) t`, scope, offset).Scan(&records)
+			if e != nil {
+				return nil, unavailable
+			}
+			return M{"items": records}, nil
+		}
 		var items json.RawMessage
 		e := a.DB.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (
  SELECT d.notice,d.channel,n.system,n.tool,n.revision,d.attempts,d.generation,d.due

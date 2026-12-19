@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/jhzhfree/eac/sdk/go/inbox"
 )
 
 func TestChannelOutbox(t *testing.T) {
@@ -177,5 +179,81 @@ func TestChannelOutbox(t *testing.T) {
 	}
 	if e = a.DB.QueryRow(ctx, `SELECT count(*) FROM events WHERE action IN ('contract.redeliver','contract.compensate')`).Scan(&n); e != nil || n != 2 {
 		t.Fatal("audit", e, n)
+	}
+}
+
+func TestDeliveryReceipt(t *testing.T) {
+	ctx := t.Context()
+	a := App{DB: isolatedDB(t)}
+	if _, e := a.DB.Exec(ctx, inbox.Schema+"CREATE TABLE effects(id int)"); e != nil {
+		t.Fatal(e)
+	}
+	path := t.TempDir() + "/token"
+	key := iam.ID()
+	if os.WriteFile(path, []byte(key), 0600) != nil {
+		t.Fatal("token")
+	}
+	if a.RegisterChannels(`{"hook":{"kind":"webhook","system":"assets","endpoint":"https://hooks.example","path":"/events","network":"10.0.0.0/8","requireReceipt":true,"tokenFile":"`+path+`"}}`) != nil {
+		t.Fatal("channel")
+	}
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bearer(r) != key {
+			t.Error("auth")
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		id := r.Header.Get("Idempotency-Key")
+		ack, e := inbox.Accept(ctx, a.DB, "assets", id, data, func(tx pgx.Tx) error {
+			_, e := tx.Exec(ctx, "INSERT INTO effects VALUES(1)")
+			return e
+		})
+		if e != nil {
+			t.Error(e)
+			w.WriteHeader(500)
+			return
+		}
+		if requests.Add(1) == 1 {
+			// Effect committed, but the first acknowledgment was unusable.
+			ack.ID = "wrong"
+		}
+		write(w, 200, ack)
+	}))
+	defer srv.Close()
+	c := a.channels["hook"]
+	c.backend.Endpoint = srv.URL
+	c.backend.client.Transport = srv.Client().Transport
+	tx, e := a.DB.Begin(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback(ctx)
+	if a.notifyContract(ctx, tx, Release{ID: "old", Manifest: Manifest{System: "assets", Tool: "read"}}, "new", "activate", "review", audience{}) != nil || tx.Commit(ctx) != nil {
+		t.Fatal("outbox")
+	}
+	if more, e := a.deliverOne(ctx); !more || e != nil {
+		t.Fatal(e)
+	}
+	if tag, e := a.DB.Exec(ctx, "UPDATE eac_delivery SET due=now() WHERE sent IS NULL"); e != nil || tag.RowsAffected() != 1 {
+		t.Fatal("wrong ack accepted")
+	}
+	if more, e := a.deliverOne(ctx); !more || e != nil {
+		t.Fatal(e)
+	}
+	var id, receipt, hash string
+	var n int
+	if e = a.DB.QueryRow(ctx, `SELECT notice::text,receipt::text,receipt_hash,(SELECT count(*) FROM effects) FROM eac_inbox JOIN eac_delivery USING(notice) WHERE confirmation='duplicate' AND sent IS NOT NULL`).Scan(&id, &receipt, &hash, &n); e != nil || n != 1 || iam.Hash(receipt) != hash {
+		t.Fatal("dedup", e, n)
+	}
+	if _, e = inbox.Accept(ctx, a.DB, "assets", id, []byte(`{"id":"`+id+`"}`), func(pgx.Tx) error { t.Fatal("collision"); return nil }); e == nil {
+		t.Fatal("payload conflict")
+	}
+	result, e := a.deliveries(httptest.NewRequest("GET", "/?status=sent", nil), Actor{"audit", "auditor"})
+	data, _ := json.Marshal(result)
+	if e != nil || !strings.Contains(string(data), hash) || strings.Contains(string(data), receipt) {
+		t.Fatal("receipt disclosure")
+	}
+	if more, e := a.deliverOne(ctx); more || e != nil || requests.Load() != 2 {
+		t.Fatal("unexpected resend")
 	}
 }
