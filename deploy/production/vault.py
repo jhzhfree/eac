@@ -134,21 +134,64 @@ def paired_sessions(freeze: bool):
         # Closing psql stdin rolls back both lock-only transactions.
 
 
+def inventory(db: str, snapshot: str | None = None) -> dict:
+    """Hash deterministic table boundaries and sorted row digests, with bounded client memory."""
+    setup = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+    if snapshot is not None:
+        if not re.fullmatch(r"[0-9A-F]+-[0-9A-F]+-[0-9]+", snapshot):
+            raise RuntimeError("invalid inventory snapshot")
+        setup += f"SET TRANSACTION SNAPSHOT '{snapshot}';\n"
+    script = setup + (ROOT / "inventory.sql").read_text() + "\nCOMMIT;\n"
+    command = pg("psql", db, "-XqAt", "-v", "ON_ERROR_STOP=1")
+    tables = rows = sequences = 0
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile() as src:
+        src.write(script.encode())
+        src.seek(0)
+        with sp.Popen(command, stdin=src, stdout=sp.PIPE) as proc:
+            for line in proc.stdout:
+                if not re.fullmatch(rb"(table:|sequence:)?[0-9a-f]{64}\n", line):
+                    raise RuntimeError("unexpected database inventory output")
+                if line.startswith(b"table:"):
+                    tables += 1
+                elif line.startswith(b"sequence:"):
+                    sequences += 1
+                else:
+                    rows += 1
+                digest.update(line)
+            if proc.wait() or tables == 0:
+                raise RuntimeError("incomplete database inventory")
+    return {"tables": tables, "rows": rows, "sequences": sequences, "digest": digest.hexdigest()}
+
+
+def compare_pair(meta: dict) -> None:
+    for label, db in (("control", "EAC_DB"), ("identity", "IDENTITY_DB")):
+        measured = inventory(db)
+        if measured != meta["inventory"][label]:
+            raise RuntimeError(f"restored {label} inventory mismatch")
+        print(f"verified {label} tables={measured['tables']} rows={measured['rows']} "
+              f"sequences={measured['sequences']}")
+
+
+
 def create(folder: Path, kind: str) -> None:
     folder.mkdir(mode=0o700, exist_ok=False)
     info = {"type": kind, "utc": datetime.now(timezone.utc).isoformat(),
             "deployment": ENV["DEPLOYMENT"], "keyVersion": ENV["KEY_VERSION"]}
     if kind == "backup":
-        info["barrier"] = "paired-share-v1"
+        info["barrier"] = "paired-share-v2"
+        info["inventory"] = {}
         with paired_sessions(True) as snapshots:
             epoch = closed_epoch()
             if sql("SELECT to_regnamespace('eac_restore_pending') IS NULL").strip() != b"t":
                 raise RuntimeError("partial restore cannot be backed up")
             bundle = Path(ENV["CONFIG_BUNDLE"])
             digest = sha(bundle)
+            info["configDigest"] = digest
             info["wal"] = {}
             for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
                 before = watermark(db)
+                info["inventory"][label] = inventory(db, snapshots[db])
                 seal(folder, label, pg("pg_dump", db, "-Fc", "--no-owner", "--no-acl", "--snapshot", snapshots[db]))
                 info["wal"][label] = {"before": before, "after": watermark(db)}
             seal(folder, "config", ["cat", "--", ENV["CONFIG_BUNDLE"]])
@@ -177,16 +220,18 @@ def verify(folder: Path, kind: str) -> dict:
 def restore(folder: Path, config: Path, incident: str | None = None) -> None:
     meta = verify(folder, "backup")
     if incident is not None:
+        if meta.get("barrier") != "paired-share-v2":
+            raise RuntimeError("incident restore requires verified paired inventory")
         age = check_age(meta["utc"], incident)
         if "completed" not in meta or datetime.fromisoformat(meta["completed"]) > datetime.fromisoformat(incident):
             raise RuntimeError("checkpoint not complete at incident")
         print(f"checkpoint_age_seconds={age:.3f}")
     with paired_sessions(False):
-        restore_pair(folder, config)
+        restore_pair(folder, config, meta)
     sql("DROP SCHEMA eac_restore_pending")
 
 
-def restore_pair(folder: Path, config: Path) -> None:
+def restore_pair(folder: Path, config: Path, meta: dict) -> None:
     if config.exists() or ENV["EAC_DB"] == ENV["IDENTITY_DB"]:
         raise RuntimeError("use distinct empty recovery targets")
     for db in ["EAC_DB", "IDENTITY_DB"]:
@@ -204,10 +249,22 @@ def restore_pair(folder: Path, config: Path) -> None:
                 sp.run(pg("pg_restore", db, "-1", "--no-owner", "--no-acl"), stdin=proc.stdout, check=True)
                 if proc.wait() != 0:
                     raise RuntimeError("decrypt failed")
-            if label == "control":
-                sql((ROOT / "recover.sql").read_text())
-        with config.open("xb") as out:
-            sp.run([*cipher(home, "config"), "-d", str(folder / "config")], stdout=out, check=True)
+        if meta.get("barrier") == "paired-share-v2":
+            compare_pair(meta)
+        elif meta.get("barrier") not in (None, "paired-share-v1"):
+            raise RuntimeError("unsupported checkpoint format")
+        else:
+            print("WARNING legacy checkpoint lacks paired inventory")
+        closed_epoch()
+        sql((ROOT / "recover.sql").read_text())
+        with tempfile.TemporaryDirectory(dir=config.parent) as staging:
+            candidate = Path(staging) / "bundle"
+            with candidate.open("xb") as out:
+                sp.run([*cipher(home, "config"), "-d", str(folder / "config")], stdout=out, check=True)
+                os.fsync(out.fileno())
+            if meta.get("barrier") == "paired-share-v2" and sha(candidate) != meta["configDigest"]:
+                raise RuntimeError("restored configuration mismatch")
+            os.link(candidate, config)
 
 
 def audit(folder: Path, days: int | None) -> None:

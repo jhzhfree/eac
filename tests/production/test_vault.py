@@ -23,9 +23,16 @@ class AgeTest(unittest.TestCase):
                 "IDENTITY_DB": "id", "CONFIG_BUNDLE": "fixture"}), \
                 patch.object(vault, "paired_sessions", return_value=nullcontext({"EAC_DB": "one", "IDENTITY_DB": "two"})), \
                 patch.object(vault, "sql", return_value=b"t"), patch.object(vault, "sha", return_value="ok"), \
-                patch.object(vault, "seal"), patch.object(vault, "watermark", return_value="0/123"), \
+                patch.object(vault, "inventory", return_value={}), patch.object(vault, "seal"), patch.object(vault, "watermark", return_value="0/123"), \
                 patch.object(vault, "closed_epoch", side_effect=[b"one", b"two"]):
             folder = Path(tmp) / "backup"
             with self.assertRaisesRegex(RuntimeError, "epoch changed"):
                 vault.create(folder, "backup")
             self.assertFalse((folder / "manifest.sig").exists())
+
+    def test_identity_drift(self):
+        meta = {"inventory": {"control": {"rows": 1}, "identity": {"rows": 1, "digest": "a", "tables": 1, "sequences": 0}}}
+        with patch.object(vault, "inventory", return_value={"rows": 1, "digest": "b", "tables": 1, "sequences": 0}):
+            meta["inventory"]["control"] = vault.inventory("EAC_DB")
+            with self.assertRaisesRegex(RuntimeError, "identity inventory mismatch"):
+                vault.compare_pair(meta)
