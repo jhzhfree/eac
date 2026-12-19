@@ -64,7 +64,7 @@ func (a *App) checkReceipt(ctx context.Context) (bool, error) {
 	e := a.DB.QueryRow(ctx, `WITH pick AS (
  SELECT notice,channel FROM eac_delivery WHERE receipt_due<=now()
  ORDER BY receipt_due,notice,channel LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE eac_delivery d SET owner=$1,receipt_due=clock_timestamp()+interval '30 seconds'
+ UPDATE eac_delivery d SET owner=$1,receipt_version=d.receipt_version+1,receipt_due=clock_timestamp()+interval '30 seconds'
  FROM pick p,eac_notice n WHERE d.notice=p.notice AND d.channel=p.channel AND n.id=d.notice
  RETURNING d.notice::text,d.channel,d.pin,coalesce(d.receipt_hash,''),n.system`, owner).Scan(&id, &channel, &pin, &old, &system)
 	if errors.Is(e, pgx.ErrNoRows) {

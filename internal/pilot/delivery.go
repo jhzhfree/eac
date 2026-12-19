@@ -27,6 +27,7 @@ const deliverySchema = `CREATE TABLE IF NOT EXISTS eac_delivery(
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS confirmation text;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_hash text;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_state text NOT NULL DEFAULT '';
+ ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_version bigint NOT NULL DEFAULT 0;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_due timestamptz;
  ALTER TABLE eac_delivery ADD COLUMN IF NOT EXISTS receipt_checked timestamptz;
  CREATE INDEX IF NOT EXISTS eac_receipt_errors ON eac_delivery(receipt_state) WHERE receipt_state IN ('mismatch','unavailable');

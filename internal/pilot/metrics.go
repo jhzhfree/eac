@@ -36,7 +36,7 @@ func (a *App) metrics(w http.ResponseWriter, r *http.Request) {
  (SELECT count(*),count(*) FILTER(WHERE due<now()-interval '30 seconds'),count(*) FILTER(WHERE attempts>=3) FROM eac_lease) q,
  (SELECT count(*) FILTER(WHERE checked<now()-interval '60 seconds'),count(*) FILTER(WHERE failures>=3),coalesce(sum(compensated),0)::bigint FROM eac_lease_health) h,
  (SELECT count(*) FILTER(WHERE attempts>=6 AND due<now()),count(*) FILTER(WHERE due<now()-interval '1 minute') FROM eac_delivery WHERE sent IS NULL) d,
- (SELECT count(*) FROM eac_delivery WHERE receipt_state IN ('mismatch','unavailable') OR receipt_due<now()-interval '1 minute') r`).Scan(&queue, &overdue, &retries, &stale, &failed, &compensated, &dead, &delayed, &anomalies)
+ (SELECT count(*) FROM eac_delivery WHERE receipt_state IN ('mismatch','unavailable','held') OR receipt_due<now()-interval '1 minute') r`).Scan(&queue, &overdue, &retries, &stale, &failed, &compensated, &dead, &delayed, &anomalies)
 	if e != nil {
 		w.WriteHeader(503)
 		return

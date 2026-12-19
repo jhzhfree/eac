@@ -111,6 +111,45 @@ func TestReceiptReconcile(t *testing.T) {
 	if e != nil || !strings.Contains(string(raw), "mismatch") || strings.Contains(string(raw), "secret") {
 		t.Fatal("anomaly list")
 	}
+	var version int64
+	var notice string
+	if e := a.DB.QueryRow(ctx, "SELECT notice::text,receipt_version FROM eac_delivery").Scan(&notice, &version); e != nil {
+		t.Fatal(e)
+	}
+	a.Users = map[string]string{"other": "operator@hr", "ops": "operator@assets"}
+	resolve := func(actor Actor, action string, v int64) error {
+		body, _ := json.Marshal(M{"notice": notice, "channel": "events", "action": action, "version": v, "reason": "case-1"})
+		_, err := a.deliveries(httptest.NewRequest("POST", "/admin/v1/deliveries/resolve", strings.NewReader(string(body))), actor)
+		return err
+	}
+	ops := Actor{"ops", "operator"}
+	if resolve(Actor{"other", "operator"}, "hold", version) != conflict || resolve(Actor{"audit", "auditor"}, "hold", version) != denied || resolve(ops, "confirm", version) != invalid {
+		t.Fatal("unsafe action")
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- resolve(ops, "hold", version) }()
+	}
+	x, y := <-results, <-results
+	if !(x == nil && y == conflict || x == conflict && y == nil) {
+		t.Fatal("concurrent hold", x, y)
+	}
+	if more, e := a.checkReceipt(ctx); more || e != nil {
+		t.Fatal("held check")
+	}
+	if more, e := a.deliverOne(ctx); more || e != nil {
+		t.Fatal("held send")
+	}
+	if resolve(ops, "recheck", version) != conflict {
+		t.Fatal("stale")
+	}
+	if e := resolve(ops, "recheck", version+1); e != nil {
+		t.Fatal(e)
+	}
+	var audits int
+	if a.DB.QueryRow(ctx, "SELECT count(*) FROM events WHERE action='contract.receipt.resolve' AND target=$1", notice).Scan(&audits) != nil || audits != 2 {
+		t.Fatal("audit")
+	}
 	run(2, "recovered")
 	if sends.Load() != 1 {
 		t.Fatal("duplicate effect")

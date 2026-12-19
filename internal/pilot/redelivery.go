@@ -38,6 +38,9 @@ func (a *App) deliveries(r *http.Request, u Actor) (M, error) {
 	if u.Role != "operator" && (u.Role != "auditor" || r.Method != "GET") {
 		return nil, denied
 	}
+	if r.URL.Path == "/admin/v1/deliveries/resolve" {
+		return a.resolveReceipt(r, u)
+	}
 	scope := a.scope(u)
 	ctx := r.Context()
 	if r.Method == "GET" {
@@ -53,9 +56,9 @@ func (a *App) deliveries(r *http.Request, u Actor) (M, error) {
 			if status == "anomalies" {
 				var records json.RawMessage
 				e := a.DB.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (
- SELECT d.notice,d.channel,n.system,n.tool,n.revision,d.receipt_state AS "receiptState",d.receipt_checked AS "checkedAt"
+ SELECT d.notice,d.channel,n.system,n.tool,n.revision,d.receipt_state AS "receiptState",d.receipt_checked AS "checkedAt",d.receipt_version AS version,d.owner='' AS idle
  FROM eac_delivery d JOIN eac_notice n ON n.id=d.notice
- WHERE (d.receipt_state IN ('mismatch','unavailable') OR d.receipt_due<now()-interval '1 minute') AND ($1='' OR n.system=$1)
+ WHERE (d.receipt_state IN ('mismatch','unavailable','held') OR d.receipt_due<now()-interval '1 minute') AND ($1='' OR n.system=$1)
  ORDER BY d.receipt_checked NULLS FIRST,d.notice,d.channel LIMIT 50 OFFSET $2) t`, scope, offset).Scan(&records)
 				if e != nil {
 					return nil, unavailable

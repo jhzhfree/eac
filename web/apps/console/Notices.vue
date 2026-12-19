@@ -36,6 +36,8 @@ const failures = ref<Failure[]>([]),
   offset = ref(0),
   queued = ref(false);
 interface Receipt extends Failure {
+  idle?: boolean;
+  version?: number;
   sent: string;
   confirmation: string;
   receiptHash?: string;
@@ -44,6 +46,7 @@ const receipts = ref<Receipt[]>([]),
   receiptPage = ref(0),
   showReceipts = ref(false);
 const labels: Record<string, string> = {
+  held: "回执已隔离",
   checking: "等待对账",
   matched: "对账一致",
   recovered: "已补录回执",
@@ -82,6 +85,27 @@ async function loadReceipts(page: number, anomalies = onlyAnomalies.value) {
   }
 }
 const delivery = "/admin/v1/deliveries";
+async function resolveReceipt(row: Receipt, action: "hold" | "recheck") {
+  const reason = prompt(t("处置原因或工单号（请勿填写密钥）"))?.trim();
+  if (!reason || busy.value) return;
+  busy.value = true;
+  try {
+    const { notice, channel, version } = row;
+    await props.api(delivery + "/resolve", {
+      notice,
+      channel,
+      version,
+      action,
+      reason,
+    });
+  } catch {
+    failed.value = true;
+    return;
+  } finally {
+    busy.value = false;
+  }
+  await loadReceipts(receiptPage.value, true);
+}
 async function retry(row: Failure) {
   const reason = prompt(t("重投原因（请勿填写密钥）"))?.trim();
   if (!reason || busy.value) return;
@@ -179,6 +203,25 @@ onUnmounted(() => window.clearInterval(timer));
             new Date(row.checkedAt).toLocaleString()
           }}</span>
         </p>
+        <div
+          v-if="
+            role === 'operator' &&
+            onlyAnomalies &&
+            row.idle &&
+            ['mismatch', 'unavailable', 'held'].includes(row.receiptState ?? '')
+          "
+        >
+          <button
+            v-if="row.receiptState !== 'held'"
+            :disabled="busy"
+            @click="resolveReceipt(row, 'hold')"
+          >
+            {{ t("隔离回执") }}
+          </button>
+          <button :disabled="busy" @click="resolveReceipt(row, 'recheck')">
+            {{ t("重新对账") }}
+          </button>
+        </div>
         <code>{{ row.notice }}</code>
         <p v-if="row.receiptHash">
           {{ t("回执摘要") }} · <code>{{ row.receiptHash }}</code>

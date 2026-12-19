@@ -37,6 +37,7 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
     const commands = [];
     let unread = true;
+    let held = false;
     await page.route("**/*", (route) => {
         const req = route.request(),
             path = new URL(req.url()).pathname;
@@ -135,6 +136,14 @@ try {
                         ],
                     },
                 });
+            if (path.endsWith("/deliveries/resolve")) {
+                const action = req.postDataJSON();
+                assert.equal(action.version, held ? 2 : 1);
+                assert.equal(action.reason, "fixed");
+                assert.equal(action.action, held ? "recheck" : "hold");
+                held = !held;
+                return route.fulfill({ json: {} });
+            }
             if (req.url().includes("status=anomalies"))
                 return route.fulfill({
                     json: {
@@ -144,7 +153,9 @@ try {
                                 system: "assets",
                                 channel: "hook",
                                 tool: "lookup",
-                                receiptState: "mismatch",
+                                idle: true,
+                                version: held ? 2 : 1,
+                                receiptState: held ? "held" : "mismatch",
                             },
                         ],
                     },
@@ -407,6 +418,10 @@ try {
     await click("Delivery receipts");
     await page.getByText("test-digest").waitFor();
     await click("Receipt anomalies");
+    await page.getByText("Receipt mismatch").waitFor();
+    await click("Hold receipt");
+    await page.getByText("Receipt held").waitFor();
+    await click("Recheck receipt");
     await page.getByText("Receipt mismatch").waitFor();
     await click("Hide receipts");
     await Promise.all([
