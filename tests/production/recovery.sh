@@ -3,7 +3,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 : "${P4_CONTAINER:?set disposable PostgreSQL container}"
-: "${P4_PORT:?set isolated loopback port}"
+if [ -z "${P4_TARGET:-}" ]; then : "${P4_PORT:?set isolated loopback port}"; fi
+source_db=$P4_CONTAINER
+source_identity=${P4_IDENTITY_CONTAINER:-$source_db}
 umask 077
 suffix=$(openssl rand -hex 6)
 dir=$(mktemp -d)
@@ -14,20 +16,35 @@ export CONTROL_PASSPHRASE=$dir/control IDENTITY_PASSPHRASE=$dir/identity CONFIG_
 for file in control identity configkey archive config; do openssl rand -hex 32 >"$dir/$file"; done
 openssl genpkey -algorithm ED25519 -out "$SIGNING_KEY"
 openssl pkey -in "$SIGNING_KEY" -pubout -out "$VERIFY_KEY"
-psql_db() { docker exec -i "$P4_CONTAINER" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d "$1"; }
+on_db() { docker exec -i "$1" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d "$2"; }
+psql_db() {
+ case "$1" in
+  "$IDENTITY_DB") server=${P4_IDENTITY_CONTAINER:-$P4_CONTAINER} ;;
+  "tickets_$suffix") server=$source_db ;;
+  *) server=$P4_CONTAINER ;;
+ esac
+ on_db "$server" "$1"
+}
 sql() { psql_db "$EAC_DB"; }
 expect_failure() { if "$@" >"$dir/unexpected" 2>&1; then echo "expected denial"; exit 1; fi; }
 vault() { python3 deploy/production/vault.py "$@"; }
-for db in "$EAC_DB" "$IDENTITY_DB" "restore_$EAC_DB" "restore_$IDENTITY_DB" "tickets_$suffix"; do
- echo "CREATE DATABASE $db" | psql_db postgres
-done
-DATABASE_URL="postgres://postgres@127.0.0.1:$P4_PORT/$EAC_DB?sslmode=disable" ENVIRONMENT=test .pilot/eac4 migrate
+echo "CREATE DATABASE $EAC_DB; CREATE DATABASE tickets_$suffix;" | on_db "$source_db" postgres
+echo "CREATE DATABASE $IDENTITY_DB" | on_db "$source_identity" postgres
+echo "CREATE DATABASE restore_$EAC_DB" | on_db "${P4_TARGET:-$source_db}" postgres
+echo "CREATE DATABASE restore_$IDENTITY_DB" | on_db "${P4_IDENTITY_TARGET:-$source_identity}" postgres
+if [ -n "${P4_TARGET:-}" ]; then
+ docker exec -e ENVIRONMENT=test -e DB="$EAC_DB" "$source_db" sh -ec '
+  export PGPASSWORD="$POSTGRES_PASSWORD" DATABASE_URL="postgres://postgres@127.0.0.1/$DB?sslmode=disable"
+  /tmp/eac migrate'
+else
+ DATABASE_URL="postgres://postgres@127.0.0.1:$P4_PORT/$EAC_DB?sslmode=disable" ENVIRONMENT=test .pilot/eac4 migrate
+fi
 sql <deploy/production/roles.sql
 if [ -n "${CASDOOR_SCHEMA_CONTAINER:-}" ]; then
  docker exec "$CASDOOR_SCHEMA_CONTAINER" pg_dump --schema-only --no-owner --no-acl -U casdoor -d casdoor >"$dir/identity.sql"
  psql_db "$IDENTITY_DB" <"$dir/identity.sql" >/dev/null
 fi
-echo "CREATE TABLE identity_fixture(id text primary key); INSERT INTO identity_fixture VALUES('demo');" | psql_db "$IDENTITY_DB"
+echo "CREATE TABLE identity_fixture(id text primary key,disabled boolean default false); INSERT INTO identity_fixture VALUES('demo',false);" | psql_db "$IDENTITY_DB"
 sql <<'SQL'
 UPDATE control SET data='{"Version":10,"Blocked":{},"Devices":{"agent":{"Client":"machine","Subject":"sub","Credential":{"KeyHash":"old"}}},"Grants":{"grant":{"Account":"desk","Status":"approved"}},"Active":{"svc/write":"rev"},"Releases":{"rev":{"Operation":"submit"}}}';
 INSERT INTO calls(id,instance,grant_id,revision,status) VALUES('req','agent','grant','rev','DISPATCHING'),('queue','agent','grant','rev','QUEUED');
@@ -51,12 +68,29 @@ vault backup "$dir/checkpoint"
 vault verify-backup "$dir/checkpoint"
 echo "UPDATE control SET data=jsonb_set(data,'{Blocked,device/agent}','true');" | sql
 echo "CREATE TABLE receipts(request_id text PRIMARY KEY,account text,ticket_id bigint,project text,requester text);INSERT INTO receipts VALUES('req','desk',42,'it','agent');" | psql_db "tickets_$suffix"
+echo "UPDATE identity_fixture SET disabled=true WHERE id='demo'" | psql_db "$IDENTITY_DB"
+echo "COPY (SELECT id FROM identity_fixture WHERE disabled) TO STDOUT" | psql_db "$IDENTITY_DB" >"$dir/disabled"
+export P4_CONTAINER=${P4_TARGET:-$source_db} P4_IDENTITY_CONTAINER=${P4_IDENTITY_TARGET:-$source_identity}
 export EAC_DB=restore_$EAC_DB IDENTITY_DB=restore_$IDENTITY_DB
 start=$(date +%s)
-vault restore "$dir/checkpoint" --config-out "$dir/restored"
+incident=$(python3 -c 'from datetime import datetime,timezone;print(datetime.now(timezone.utc).isoformat())')
+expect_failure vault restore "$dir/checkpoint" --config-out "$dir/restored" --incident-at 2000-01-01T00:00:00Z
+( export IDENTITY_PASSPHRASE=$dir/archive; expect_failure vault restore "$dir/checkpoint" --config-out "$dir/restored" )
+test "$(echo "SELECT to_regclass('public.control') IS NULL" | sql)" = t
+echo "PASS invalid incident and wrong identity key rejected before business restore"
+vault restore "$dir/checkpoint" --config-out "$dir/restored" --incident-at "$incident"
 cmp "$dir/config" "$dir/restored"
 test "$(echo 'SELECT id FROM identity_fixture' | psql_db "$IDENTITY_DB")" = demo
 test "$(echo "SELECT NOT ready FROM eac_guard" | sql)" = t
+test "$(echo "SELECT disabled FROM identity_fixture WHERE id='demo'" | psql_db "$IDENTITY_DB")" = f
+{
+ echo "CREATE TEMP TABLE disabled(id text PRIMARY KEY); COPY disabled FROM STDIN;"
+ cat "$dir/disabled"
+ echo '\.'
+ echo "UPDATE identity_fixture SET disabled=true WHERE id IN (SELECT id FROM disabled);"
+} | psql_db "$IDENTITY_DB"
+test "$(echo "SELECT disabled FROM identity_fixture WHERE id='demo'" | psql_db "$IDENTITY_DB")" = t
+sql <deploy/production/roles.sql
 test "$(echo "SELECT data->'Blocked'->>'device/agent'='true' AND data->'Devices'->'agent'->'Credential'='{}' AND data->'Grants'->'grant'->>'Status'='revoked' AND data->'Active'='{}' FROM control" | sql)" = t
 test "$(echo "SELECT status FROM calls WHERE id='queue'" | sql)" = CANCELLED
 expect_failure sql <deploy/production/activate.sql
@@ -71,6 +105,7 @@ expect_failure sql <deploy/production/activate.sql
 test "$(echo "SELECT receipt FROM calls WHERE id='req' AND status='SUCCESS'" | sql)" = 42
 sql <deploy/production/activate.sql
 test "$(echo "SELECT count(*) FROM receipts" | psql_db "tickets_$suffix")" = 1
+test "$(( $(date +%s) - start ))" -le 7200
 echo "PASS dual restore, revocation quarantine, single receipt, gate opened after $(( $(date +%s) - start ))s"
 printf x >>"$dir/checkpoint/control"
 expect_failure vault verify-backup "$dir/checkpoint"

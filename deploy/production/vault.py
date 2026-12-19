@@ -17,7 +17,10 @@ FILES = {"backup": ["control", "identity", "config"], "archive": ["events"]}
 
 def pg(name: str, db: str, *options: str) -> list[str]:
     args = [name, "-d", ENV[db], *options]
-    if container := ENV.get("P4_CONTAINER"):
+    container = ENV.get("P4_CONTAINER")
+    if container and db == "IDENTITY_DB":
+        container = ENV.get("P4_IDENTITY_CONTAINER", container)
+    if container:
         return ["docker", "exec", "-i", container, *args, "-U", "postgres"]
     return args
 
@@ -52,16 +55,45 @@ def signature(folder: Path, sign: bool) -> None:
             *action, str(folder / "manifest.sig")], stdout=sp.DEVNULL, check=True)
 
 
+def closed_epoch() -> bytes:
+    epoch = sql("SELECT epoch FROM eac_guard WHERE id=1 AND NOT ready AND NOT pg_is_in_recovery()").strip()
+    if not epoch:
+        raise RuntimeError("drain and close the gateway before checkpointing")
+    return epoch
+
+
+def watermark(db: str) -> str:
+    lsn = sql("SELECT pg_current_wal_flush_lsn() WHERE NOT pg_is_in_recovery()", db).decode().strip()
+    if not re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", lsn):
+        raise RuntimeError("missing writable source WAL position")
+    return lsn
+
+
+def check_age(checkpoint: str, incident: str) -> float:
+    start, end = datetime.fromisoformat(checkpoint), datetime.fromisoformat(incident)
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("timezone required")
+    seconds = (end - start).total_seconds()
+    if not 0 <= seconds <= 900:
+        raise ValueError("checkpoint outside the 15 minute recovery objective")
+    return seconds
+
+
 def create(folder: Path, kind: str) -> None:
     folder.mkdir(mode=0o700, exist_ok=False)
     info = {"type": kind, "utc": datetime.now(timezone.utc).isoformat(),
             "deployment": ENV["DEPLOYMENT"], "keyVersion": ENV["KEY_VERSION"]}
     if kind == "backup":
-        if sql("SELECT ready FROM eac_guard WHERE id=1").strip() != b"f":
-            raise RuntimeError("drain and close the gateway before checkpointing")
+        epoch = closed_epoch()
+        info["wal"] = {}
         for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
+            before = watermark(db)
             seal(folder, label, pg("pg_dump", db, "-Fc", "--no-owner", "--no-acl"))
+            info["wal"][label] = {"before": before, "after": watermark(db)}
         seal(folder, "config", ["cat", "--", ENV["CONFIG_BUNDLE"]])
+        if closed_epoch() != epoch:
+            raise RuntimeError("gateway epoch changed during checkpoint")
+        info["completed"] = datetime.now(timezone.utc).isoformat()
     else:
         seal(folder, "events", pg("psql", "EAC_DB", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", COPY))
     info["sha256"] = {x: sha(folder / x) for x in FILES[kind]}
@@ -69,23 +101,33 @@ def create(folder: Path, kind: str) -> None:
     signature(folder, True)
 
 
-def verify(folder: Path, kind: str) -> None:
+def verify(folder: Path, kind: str) -> dict:
     signature(folder, False)
     meta = json.loads((folder / "manifest.json").read_text())
     if (meta["type"] != kind or meta["deployment"] != ENV["DEPLOYMENT"]
             or meta["keyVersion"] != ENV["KEY_VERSION"]
             or meta["sha256"] != {x: sha(folder / x) for x in FILES[kind]}):
         raise RuntimeError("archive mismatch")
+    return meta
 
 
-def restore(folder: Path, config: Path) -> None:
-    verify(folder, "backup")
+def restore(folder: Path, config: Path, incident: str | None = None) -> None:
+    meta = verify(folder, "backup")
+    if incident is not None:
+        age = check_age(meta["utc"], incident)
+        if "completed" not in meta or datetime.fromisoformat(meta["completed"]) > datetime.fromisoformat(incident):
+            raise RuntimeError("checkpoint not complete at incident")
+        print(f"checkpoint_age_seconds={age:.3f}")
     if config.exists() or ENV["EAC_DB"] == ENV["IDENTITY_DB"]:
         raise RuntimeError("use distinct empty recovery targets")
     for db in ["EAC_DB", "IDENTITY_DB"]:
-        if sql("SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p')", db).strip() != b"0":
+        if sql(r"""SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+            WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname<>'information_schema'""", db).strip() != b"0":
             raise RuntimeError("recovery targets must be empty")
     with tempfile.TemporaryDirectory() as home:
+        # Check all keys and ciphertext before writing either database.
+        for label in FILES["backup"]:
+            sp.run([*cipher(home, label), "-d", str(folder / label)], stdout=sp.DEVNULL, check=True)
         for label, db in [("control", "EAC_DB"), ("identity", "IDENTITY_DB")]:
             with sp.Popen([*cipher(home, label), "-d", str(folder / label)], stdout=sp.PIPE) as proc:
                 sp.run(pg("pg_restore", db, "-1", "--no-owner", "--no-acl"), stdin=proc.stdout, check=True)
@@ -136,7 +178,10 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--days", type=int, default=180)
     parser.add_argument("--config-out", type=Path)
+    parser.add_argument("--incident-at", help="ISO 8601 incident with timezone, enforce 15 minute objective")
     args = parser.parse_args()
+    if args.incident_at is not None and args.command != "restore":
+        parser.error("--incident-at requires restore")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ENV["DEPLOYMENT"]):
         parser.error("invalid deployment")
     if args.command in FILES:
@@ -144,7 +189,7 @@ def main() -> None:
     elif args.command == "restore":
         if not args.config_out:
             parser.error("missing --config-out")
-        restore(args.folder, args.config_out)
+        restore(args.folder, args.config_out, args.incident_at)
     elif args.command == "verify-backup":
         verify(args.folder, "backup")
     else:

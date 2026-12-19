@@ -120,3 +120,9 @@ switchover-test switchover-hosts:
 	mkdir -p .pilot
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
 	python3 -B tests/production/switchover.py $(if $(filter switchover-hosts,$@),--remote)
+
+.PHONY: dual-recovery-test
+dual-recovery-test:
+	mkdir -p .pilot
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o .pilot/eac4 ./cmd/eac
+	python3 -B tests/production/dual.py
