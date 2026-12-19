@@ -12,6 +12,8 @@ import (
 
 // Source allows one stateless MCP tool per deployment-owned alias.
 type Source struct {
+	Session                                                              bool `json:"session,omitempty"`
+	active                                                               *mcpSession
 	Approval                                                             bool `json:"approval,omitempty"`
 	Zone                                                                 string
 	System, Project, Path                                                string
@@ -33,6 +35,9 @@ func (a *App) RegisterSources(raw string) error {
 			return invalid
 		}
 		if f.Approval && (a.Backend == nil || !a.Backend.Writes || f.Projection == nil || f.Projection.Many || f.Projection.Subject == "requestId" || f.Projection.Project == "requestId" || f.Projection.Subject == "receiptId" || f.Projection.Project == "receiptId") {
+			return invalid
+		}
+		if f.Session && f.Projection == nil {
 			return invalid
 		}
 		f.alias = alias
@@ -76,47 +81,43 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 	if f.gateway != nil || f.client == nil {
 		return denied
 	}
-	msg, _ := json.Marshal(M{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	path := f.Path
-	if path == "" {
-		path = "/mcp/" + f.Service
+	seq := 1
+	if f.active != nil {
+		f.active.seq++
+		seq = f.active.seq
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", f.Origin+path, bytes.NewReader(msg))
+	req, e := f.request(ctx, "POST", M{"jsonrpc": "2.0", "id": seq, "method": method, "params": params}, who, project)
 	if e != nil {
-		return invalid
-	}
-	if who != "" {
-		req.Header.Set("X-EAC-Subject", who)
-		req.Header.Set("X-EAC-Project", project)
+		return e
 	}
 	if id != "" {
 		req.GetBody = nil
 		req.Header.Set("Idempotency-Key", id)
 		req.Header.Set("X-EAC-Request-ID", id)
 	}
-	req.Header.Set("Authorization", "Bearer "+f.Token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
 	resp, e := f.client.Do(req)
 	if e != nil {
 		return unavailable
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return denied
+	if method == "initialize" {
+		sid := resp.Header.Get("Mcp-Session-Id")
+		if sid != "" && !headerID(sid) {
+			resp.Body.Close()
+			return downstream
+		}
+		f.active.id = sid
 	}
-	if resp.StatusCode != 200 {
-		return downstream
+	raw, e := f.response(ctx, resp, who, project)
+	if e != nil {
+		return e
 	}
-	raw, e := rpcResponse(resp)
 	var x struct {
 		ID      int
 		JSONRPC string
 		Result  json.RawMessage
 		Error   any
 	}
-	if e != nil || len(raw) > 65536 || !contract.Unique(raw, false) || json.Unmarshal(raw, &x) != nil || x.JSONRPC != "2.0" || x.ID != 1 || x.Error != nil || json.Unmarshal(x.Result, result) != nil {
+	if e != nil || len(raw) > 65536 || !contract.Unique(raw, false) || json.Unmarshal(raw, &x) != nil || x.JSONRPC != "2.0" || x.ID != seq || x.Error != nil || json.Unmarshal(x.Result, result) != nil {
 		return downstream
 	}
 	return nil
@@ -125,6 +126,11 @@ func (f *Source) invoke(ctx context.Context, method string, params M, result any
 func (f *Source) discover(ctx context.Context) (M, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	f, e := f.begin(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer f.end(ctx)
 	tools, e := f.listTools(ctx)
 	if e != nil {
 		return nil, e
@@ -192,6 +198,9 @@ func (f *Source) permittedTool(meta M) bool {
 	return meta["readOnlyHint"] == true
 }
 func (f *Source) binding() string {
+	if f.Session {
+		return digest([]any{"mcp-session", f.routeHash(), digest(f.Token)})
+	}
 	if f.Approval {
 		return digest([]any{"mcp-r2", f.routeHash(), digest(f.Token)})
 	}
@@ -323,6 +332,11 @@ func (f *Source) callRecords(ctx context.Context, who, id string, args M) ([]M, 
 	} else if !valid(id) {
 		return nil, 0, denied
 	}
+	f, err := f.begin(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.end(ctx)
 	var res struct {
 		IsError    bool
 		Structured json.RawMessage `json:"structuredContent"`

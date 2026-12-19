@@ -6,37 +6,41 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"mime"
-	"net/http"
+
 	"strings"
 
 	"github.com/jhzhfree/eac/internal/contract"
 )
 
-// The response may be followed by a long-lived stream. Stop at the RPC
-// response, never reconnect or replay a POST after an interrupted event.
-func rpcResponse(resp *http.Response) ([]byte, error) {
-	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	r := &io.LimitedReader{R: resp.Body, N: 65537}
-	if typ != "text/event-stream" {
-		return io.ReadAll(r)
-	}
+// Only an event terminated by a blank line advances the resume cursor.
+func readEvent(r *io.LimitedReader, last *string) ([]byte, error) {
+	next := *last
 	reader := bufio.NewReader(r)
 	var data []byte
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil || r.N == 0 {
+		if err != nil && r.N > 0 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if r.N == 0 {
 			return nil, downstream
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line != "" {
 			field, value, _ := strings.Cut(line, ":")
+			if field == "id" {
+				next = strings.TrimPrefix(value, " ")
+				if next != "" && !headerID(next) {
+					return nil, downstream
+				}
+			}
 			if field == "data" {
 				data = append(data, strings.TrimPrefix(value, " ")...)
 				data = append(data, '\n')
 			}
 			continue
 		}
+		*last = next
 		if len(bytes.TrimSpace(data)) == 0 {
 			data = nil
 			continue
