@@ -70,7 +70,30 @@ EAC 按员工登记、项目、工单和工单版本识别重复申请。同一�
 
 EAC 按工具订阅选择项目账号，适配器再次核对业务凭据与项目 ID 的对应关系。访问 GitLab 时使用项目令牌，员工 ID 由 EAC 在审计中记录。合并请求和流水线每页最多十条，支持在项目内按状态及适用的分支条件过滤。
 
-QwenPaw 任务群提交代码、启动流水线和部署测试环境使用原 `gitlab_endpoint` 的审批执行能力。两条连接应指向同一套 GitLab 项目标识。移除 `gitlab_read_endpoint` 并重启 Hub 后，查询恢复走已配置的 `gitlab_endpoint`。
+移除 `gitlab_read_endpoint` 并重启 Hub 后，查询恢复走已配置的 `gitlab_endpoint`。
+
+## 启用 GitLab 测试流水线审批
+
+1. 使用 GitLab 16.9 或更新版本的专用测试项目，保护 `qwenpaw-test/*` 分支，并将写权限限定给登记的执行账号。用 [流水线样例](../examples/gitlab/qwenpaw-test.gitlab-ci.yml) 配置两个作业和测试环境。样例要求 API 触发、隔离分支和审批 SHA，使用 `QWENPAW_EAC_PIPELINE_NAME` 作为流水线名称以便查回回执。冻结经审核的 CI 文件、使用专用测试运行器和测试部署凭据。修改 CI 文件后重新审核并登记原始文件的 SHA-256。
+2. 在适配器配置的对应项目下添加 `testPipeline`。为测试能力配置独立的 EAC 凭据及有权限触发项目流水线和设置流水线变量的 GitLab API 令牌。查询令牌应能读取仓库、作业、制品和部署记录。
+
+   ```json
+   {
+     "eacSecretFile": "/run/secrets/plat-gitlab-test-key",
+     "tokenFile": "/run/secrets/gitlab-project-101-pipeline-token",
+     "ciSha256": "<已审核的 .gitlab-ci.yml 的 SHA-256>",
+     "unitJob": "unit_tests",
+     "deployJob": "deploy_test",
+     "environment": "test"
+   }
+   ```
+
+3. 将 [测试连接配置](../examples/gitlab/qwenpaw-test-connectors.json) 加入 EAC，注入对应的 `REST_SECRETS`，登记 `gitlab-test` 系统。发布 [测试流水线清单](../examples/gitlab/qwenpaw-test-manifests.json)，为相应组织启用可审批 R2 的策略。为员工登记开启 `enableQwenPawProof`，授权两个测试工具使用相同项目账号。
+4. Hub 配置 `gitlab_test_endpoint` 为 `https://eac.example.org/mcp/qwenpaw/gitlab-test`。新测试任务在 EAC **审批与任务** 中等待审核，代码提交和已在原网关受理的任务使用原 `gitlab_endpoint`。审批与执行须在工作负载授权有效期内完成，当前最长五分钟。
+
+员工令牌绑定任务编号和 GitLab 项目。EAC 在执行前向 Hub 确认发起人的项目和岗位授权，并复核自身的工具订阅。审批通过后，适配器检查保护分支的当前 SHA 与登记的 CI 摘要，再触发测试流水线。单测和部署作业均完成且 GitLab 有同一 SHA、作业和测试环境的成功部署记录时，任务群才显示完成。
+
+EAC 为同一任务保存一个审批记录。触发回包丢失时按原调用编号对应的流水线名称、项目、分支和 SHA 核对回执，执行请求保持单次派发。任务群可以看到等待对账、失败原因及制品下载入口。生产发布使用 QwenPaw 的发布审批。
 
 ## 隔离联调
 
@@ -80,4 +103,4 @@ QwenPaw 任务群提交代码、启动流水线和部署测试环境使用原 `g
 go test -count=1 -v ./internal/pilot -run '^TestQwenPawLive$'
 ```
 
-验收启用真实 Hub、EAC、GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、GitLab 项目发现、过滤及分页、跨项目拒绝、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。
+验收启用真实 Hub、EAC、GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、GitLab 项目发现、过滤及分页、跨项目拒绝、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式还覆盖任务群代码提交与测试审批分流、测试流水线回包丢失后对账、测试失败与任务群岗位撤销。

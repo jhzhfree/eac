@@ -49,8 +49,9 @@ func ValidRef(value string) bool    { return refName.MatchString(value) }
 func ValidStatus(value string) bool { return slices.Contains(statuses, value) }
 
 type ProjectConfig struct {
-	EACSecretFile   string `json:"eacSecretFile"`
-	GitLabTokenFile string `json:"gitlabTokenFile"`
+	EACSecretFile   string              `json:"eacSecretFile"`
+	GitLabTokenFile string              `json:"gitlabTokenFile"`
+	TestPipeline    *TestPipelineConfig `json:"testPipeline,omitempty"`
 }
 
 type Config struct {
@@ -59,7 +60,10 @@ type Config struct {
 	Projects map[string]ProjectConfig `json:"projects"`
 }
 
-type account struct{ bearer, token string }
+type account struct {
+	bearer, token string
+	testPipeline  *testPipeline
+}
 
 type adapter struct {
 	origin   string
@@ -107,14 +111,27 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			return nil, errConfig
 		}
 		secrets[secret] = true
-		a.accounts[id] = account{bearer: "Bearer " + secret, token: token}
+		rule, err := loadTestPipeline(cfg.TestPipeline, secret, token)
+		if err != nil {
+			return nil, err
+		}
+		if rule != nil {
+			if secrets[rule.secret] {
+				return nil, errConfig
+			}
+			secrets[rule.secret] = true
+		}
+		a.accounts[id] = account{bearer: "Bearer " + secret, token: token, testPipeline: rule}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", a.health)
-	mux.HandleFunc("GET /projects/{projectId}", a.scoped(a.project))
-	mux.HandleFunc("GET /projects/{projectId}/merge-requests", a.scoped(a.mergeRequests))
-	mux.HandleFunc("GET /projects/{projectId}/merge-requests/{iid}", a.scoped(a.mergeRequest))
-	mux.HandleFunc("GET /projects/{projectId}/pipelines", a.scoped(a.pipelines))
+	mux.HandleFunc("GET /projects/{projectId}", a.scoped(http.MethodGet, false, a.project))
+	mux.HandleFunc("GET /projects/{projectId}/merge-requests", a.scoped(http.MethodGet, false, a.mergeRequests))
+	mux.HandleFunc("GET /projects/{projectId}/merge-requests/{iid}", a.scoped(http.MethodGet, false, a.mergeRequest))
+	mux.HandleFunc("GET /projects/{projectId}/pipelines", a.scoped(http.MethodGet, false, a.pipelines))
+	mux.HandleFunc("POST /projects/{projectId}/test-pipelines", a.scoped(http.MethodPost, true, a.startTestPipeline))
+	mux.HandleFunc("GET /projects/{projectId}/test-pipelines/{pipelineId}", a.scoped(http.MethodGet, true, a.testPipelineStatus))
+	mux.HandleFunc("GET /pipeline-receipts/{invocationId}", a.scoped(http.MethodGet, true, a.testPipelineReceipt))
 	return mux, nil
 }
 
@@ -127,15 +144,16 @@ func readKey(path string) (string, error) {
 	return key, nil
 }
 
-func authorized(r *http.Request, account account) bool {
-	return account.bearer != "" && subtle.ConstantTimeCompare(
-		[]byte(r.Header.Get("Authorization")), []byte(account.bearer),
+func authorized(r *http.Request, bearer string) bool {
+	return bearer != "" && subtle.ConstantTimeCompare(
+		[]byte(r.Header.Get("Authorization")), []byte(bearer),
 	) == 1
 }
 
 func (a *adapter) health(w http.ResponseWriter, r *http.Request) {
 	for _, account := range a.accounts {
-		if authorized(r, account) {
+		if authorized(r, account.bearer) ||
+			account.testPipeline != nil && authorized(r, "Bearer "+account.testPipeline.secret) {
 			writeJSON(w, map[string]any{"status": "ok"})
 			return
 		}
@@ -145,20 +163,32 @@ func (a *adapter) health(w http.ResponseWriter, r *http.Request) {
 
 type readAction func(*http.Request, string, string) (map[string]any, error)
 
-func (a *adapter) scoped(action readAction) http.HandlerFunc {
+func (a *adapter) scoped(method string, delivery bool, action readAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method != method {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		project := r.PathValue("projectId")
+		if r.PathValue("invocationId") != "" {
+			project = r.Header.Get("X-EAC-Project")
+		}
 		subject := r.Header.Get("X-EAC-Subject")
-		if !authorized(r, a.accounts[project]) || r.Header.Get("X-EAC-Project") != project ||
+		account := a.accounts[project]
+		bearer := account.bearer
+		if delivery {
+			if account.testPipeline == nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			bearer = "Bearer " + account.testPipeline.secret
+		}
+		if !authorized(r, bearer) || r.Header.Get("X-EAC-Project") != project ||
 			!employee.MatchString(subject) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		payload, err := action(r, project, a.accounts[project].token)
+		payload, err := action(r, project, account.token)
 		switch err {
 		case nil:
 			payload["subject"], payload["project"] = subject, project
@@ -180,26 +210,36 @@ func writeJSON(w http.ResponseWriter, value map[string]any) {
 }
 
 func (a *adapter) get(ctx context.Context, path, token string, query url.Values, data any) (http.Header, error) {
+	return a.request(ctx, http.MethodGet, path, token, query, nil, data)
+}
+
+func (a *adapter) request(ctx context.Context, method, path, token string, query url.Values, body io.Reader, data any) (http.Header, error) {
 	target := a.origin + "/api/v4/projects/" + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, errUpstream
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("PRIVATE-TOKEN", token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	response, err := a.client.Do(req)
 	if err != nil {
 		return nil, errUpstream
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusForbidden, http.StatusNotFound:
+	expected := http.StatusOK
+	if method == http.MethodPost {
+		expected = http.StatusCreated
+	}
+	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound {
 		return nil, errAccess
-	case http.StatusOK:
-	default:
+	}
+	if response.StatusCode != expected {
 		return nil, errUpstream
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxPayload+1))

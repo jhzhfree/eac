@@ -18,6 +18,8 @@ type Identity struct {
 	OctopGeneration     string `json:",omitempty"`
 	QwenPawGeneration   string `json:",omitempty"`
 	QwenPawProof        bool   `json:",omitempty"`
+	QwenPawDeliveryRun  string `json:",omitempty"`
+	QwenPawProject      string `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
@@ -171,6 +173,10 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if d.externalWorkload() && in.args["asset_id"] != a.project(s, r, g.Account) {
 		return denied
 	}
+	if p.QwenPawDeliveryRun != "" && (in.args["asset_id"] != p.QwenPawProject ||
+		r.Operation == "submit" && in.Key != p.QwenPawDeliveryRun) {
+		return denied
+	}
 	if err := a.qwenPawActive(ctx, p, d, r); err != nil {
 		return err
 	}
@@ -184,7 +190,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		return a.stillAllowed(c, p, r, gid, policy)
 	}
 	if r.Contract != nil {
-		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !check(ctx)) {
+		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !isGitLabTestPipelineStart(r) && !check(ctx)) {
 			return denied
 		}
 		rows, receipt, e := a.routeREST(ctx, s, r, g.Account, who, out.ID, in.args, "invoke", check)
@@ -291,14 +297,24 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if !ok || r.ID != rev || !p.valid(s) || old.Delegate != p.Delegate || old.Account != g.Account || !a.current(&s, r) {
 		return Result{}, denied
 	}
-	if d.employeeOA() && (key != "oa/"+oaSubmitTool || gid != current) {
+	if d.employeeApproval() && (gid != current || !isEmployeeApproval(r)) {
 		return Result{}, denied
 	}
 	if x.Status == "UNKNOWN" && r.MCP == nil && r.Operation != "list" {
 		if e := a.quota(ctx, p.ID, key); e != nil {
 			return Result{}, e
 		}
-		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, p.subject(d), id, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
+		var args M
+		if isGitLabTestPipelineStart(r) {
+			var sealed []byte
+			var job envelope
+			if a.DB.QueryRow(ctx, "SELECT sealed FROM calls WHERE id=$1 AND instance=$2", id, p.ID).Scan(&sealed) != nil ||
+				a.open(id, sealed, &job) != nil {
+				return Result{}, unavailable
+			}
+			args = job.Arguments
+		}
+		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, p.subject(d), id, args, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
 		if e == nil {
 			if _, e = a.DB.Exec(ctx, `WITH changed AS(UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
  INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint) FROM changed`, receipt, id, p.ID); e != nil {

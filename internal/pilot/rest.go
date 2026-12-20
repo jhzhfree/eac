@@ -7,10 +7,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
 	"github.com/jhzhfree/eac/internal/contract"
+	"github.com/jhzhfree/eac/internal/gitlab"
 )
 
 // Only deployment configuration can bind a system to a host and credential.
@@ -277,6 +279,14 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 		}
 		method = "GET"
 		b.Path = prefix + "/" + id
+		if isGitLabTestPipelineStart(r) {
+			branch, _ := args["branch"].(string)
+			commit, _ := args["commit"].(string)
+			if !gitlab.ValidTestBranch(branch) || !gitlab.ValidCommit(commit) {
+				return nil, 0, invalid
+			}
+			b.Query = url.Values{"branch": {branch}, "commit": {commit}}
+		}
 	} else {
 		var err error
 		b, err = s.Bind(args)
@@ -308,12 +318,12 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 	}
 	return rows, receipt, nil
 }
-func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, who, id string, check func(context.Context) bool) (int64, error) {
+func (a *App) lookupReceipt(ctx context.Context, s State, r Release, account, who, id string, args M, check func(context.Context) bool) (int64, error) {
 	if r.MCP != nil {
 		return 0, denied
 	}
 	if r.Contract != nil {
-		_, n, e := a.routeREST(ctx, s, r, account, who, id, nil, "receipt", check)
+		_, n, e := a.routeREST(ctx, s, r, account, who, id, args, "receipt", check)
 		return n, e
 	}
 	rows, e := a.routed(ctx, s, r, account, who, "receipt", id, Input{}, check)

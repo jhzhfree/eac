@@ -1,0 +1,18 @@
+{
+  "gitlab-test": {
+    "endpoint": "https://gitlab-adapter.example.com",
+    "network": "192.0.2.10/32",
+    "account": "plat-gitlab-test",
+    "project": "101",
+    "version": "v1",
+    "health": "/health",
+    "auth": "bearer",
+    "secretRef": "plat-gitlab-test-key",
+    "idempotent": true,
+    "approval": ["POST /projects/{projectId}/test-pipelines"],
+    "routes": {
+      "POST /projects/{projectId}/test-pipelines": "/pipeline-receipts",
+      "GET /projects/{projectId}/test-pipelines/{pipelineId}": ""
+    }
+  }
+}

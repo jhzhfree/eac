@@ -55,7 +55,7 @@ func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, i
 	}
 	if p.backend.Zone == a.Backend.Zone {
 		var authorize func(context.Context) bool
-		if mode == "receipt" || r.System == "oa" {
+		if mode == "receipt" || r.System == "oa" || isGitLabTestPipelineStart(r) || isGitLabTestPipelineRead(r) {
 			authorize = check
 		}
 		return a.executeREST(ctx, p, r, account, who, id, args, mode == "receipt", authorize)

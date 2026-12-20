@@ -1,0 +1,64 @@
+[
+  {
+    "System": "gitlab-test",
+    "Service": "gitlab-test",
+    "Tool": "start_gitlab_test_pipeline",
+    "Description": "Approve one test pipeline for an authorized task and immutable test commit",
+    "Operation": "submit",
+    "contract": {
+      "method": "POST",
+      "path": "/projects/{projectId}/test-pipelines",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "run_id": {"type": "string", "in": "body", "target": "runId", "required": true},
+        "branch": {"type": "string", "in": "body", "target": "branch", "required": true},
+        "commit": {"type": "string", "in": "body", "target": "commit", "required": true}
+      },
+      "outputs": {
+        "branch": {"type": "string", "path": "branch"},
+        "commit": {"type": "string", "path": "commit"}
+      }
+    }
+  },
+  {
+    "System": "gitlab-test",
+    "Service": "gitlab-test",
+    "Tool": "get_gitlab_test_pipeline",
+    "Description": "Read the approved test pipeline, test deployment receipt and artifact index",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}/test-pipelines/{pipelineId}",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "pipeline_id": {"type": "string", "in": "path", "target": "pipelineId", "required": true},
+        "branch": {"type": "string", "in": "query", "target": "branch", "required": true},
+        "commit": {"type": "string", "in": "query", "target": "commit", "required": true}
+      },
+      "outputs": {
+        "branch": {"type": "string", "path": "branch"},
+        "commit": {"type": "string", "path": "commit"},
+        "state": {"type": "string", "path": "state"},
+        "unit_state": {"type": "string", "path": "unit_state"},
+        "deploy_state": {"type": "string", "path": "deploy_state"},
+        "environment": {"type": "string", "path": "environment"},
+        "reason": {"type": "string", "path": "reason"},
+        "artifacts": {
+          "type": "array",
+          "path": "artifacts",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "job_id": {"type": "string"},
+                "name": {"type": "string"}
+              },
+              "required": ["job_id", "name"]
+            }
+          }
+        }
+      }
+    }
+  }
+]

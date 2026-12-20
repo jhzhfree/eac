@@ -1,0 +1,26 @@
+workflow:
+  name: "$QWENPAW_EAC_PIPELINE_NAME"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" && $CI_COMMIT_BRANCH =~ /^qwenpaw-test\/[0-9a-f]{32}$/ && $CI_COMMIT_SHA == $QWENPAW_TEST_COMMIT'
+    - when: never
+
+stages: [verify, deploy]
+
+unit_tests:
+  stage: verify
+  script:
+    - ./ci/unit-tests.sh
+  artifacts:
+    when: always
+    paths: [test-results/]
+
+deploy_test:
+  stage: deploy
+  needs: [unit_tests]
+  resource_group: qwenpaw-test
+  environment:
+    name: test
+  script:
+    - ./ci/deploy-test.sh
+  artifacts:
+    paths: [deployment-receipt/]

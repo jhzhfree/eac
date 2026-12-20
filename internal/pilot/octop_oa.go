@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/contract"
 )
 
@@ -25,11 +24,10 @@ const (
 )
 
 var (
-	oaProject            = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
-	oaOrder              = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$`)
-	oaID                 = regexp.MustCompile(`^[a-f0-9]{48}$`)
-	oaVersionChanged     = errors.New("OA_WORK_ORDER_VERSION_CHANGED")
-	oaApplicationMissing = errors.New("OA_APPLICATION_NOT_FOUND")
+	oaProject        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
+	oaOrder          = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$`)
+	oaID             = regexp.MustCompile(`^[a-f0-9]{48}$`)
+	oaVersionChanged = errors.New("OA_WORK_ORDER_VERSION_CHANGED")
 )
 
 func isOAProcessing(r Release) bool {
@@ -150,7 +148,7 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 			}
 		}
 		if name == oaStatusTool {
-			out, err = a.oaApplicationStatus(ctx, s, p, r, in)
+			out, err = a.workloadApprovalStatus(ctx, s, p, r, in)
 		} else {
 			out, err = a.callSnapshot(ctx, s, p, r.key(), in)
 		}
@@ -161,7 +159,7 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 				return failure("INVALID_UPSTREAM_RESULT")
 			}
 			data["asset_id"] = project
-			return oaResult(data)
+			return employeeToolResult(data)
 		}
 	}
 	if out.ID != "" {
@@ -177,37 +175,7 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 	if qwenPaw && out.ExpiresAt != nil {
 		data["expires_at"] = out.ExpiresAt
 	}
-	return oaResult(data)
-}
-
-// The Hub retries or checks an application using its encrypted original arguments.
-// Looking up the existing ledger entry preserves recovery even if the submit reply was lost.
-func (a *App) oaApplicationStatus(ctx context.Context, s State, p Identity, r Release, in Input) (Result, error) {
-	_, grant, g, ok := s.permit(p.ID, r.key(), "invoke", "", time.Now().Unix())
-	if !ok {
-		return Result{}, denied
-	}
-	if !r.accepts(in) {
-		return Result{}, invalid
-	}
-	if err := a.quota(ctx, p.ID, r.key()); err != nil {
-		return Result{}, err
-	}
-	var id, hash, savedGrant string
-	err := a.DB.QueryRow(ctx, "SELECT id,digest,grant_id FROM calls WHERE instance=$1 AND tool=$2 AND request_key=$3", p.ID, r.key(), in.Key).Scan(&id, &hash, &savedGrant)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, oaApplicationMissing
-	}
-	if err != nil {
-		return Result{}, unavailable
-	}
-	if savedGrant != grant {
-		return Result{}, denied
-	}
-	if hash != callDigest(p, g, r, in) {
-		return Result{}, mismatch
-	}
-	return a.status(ctx, p, id)
+	return employeeToolResult(data)
 }
 
 func oaFailureCode(err error) string {
@@ -216,7 +184,9 @@ func oaFailureCode(err error) string {
 		return "OA_ACCESS_DENIED"
 	case mismatch:
 		return "OA_APPLICATION_CONFLICT"
-	case oaVersionChanged, oaApplicationMissing:
+	case approvalMissing:
+		return "OA_APPLICATION_NOT_FOUND"
+	case oaVersionChanged:
 		return err.Error()
 	case invalid:
 		return "INVALID_ARGUMENT"
@@ -274,7 +244,7 @@ func oaInput(in Input, submit bool, version int64, action, comment string) bool 
 		strings.TrimSpace(comment) != ""
 }
 
-func oaResult(data M) M {
+func employeeToolResult(data M) M {
 	content, _ := json.Marshal(data)
 	return M{"isError": false, "content": []M{{"type": "text", "text": string(content)}}, "structuredContent": data}
 }

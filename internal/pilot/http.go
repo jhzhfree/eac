@@ -662,6 +662,8 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["result"] = M{"tools": a.employeeOATools(s, p)}
 		} else if employee && service == "gitlab" {
 			reply["result"] = M{"tools": a.employeeGitLabTools(s, p)}
+		} else if employee && service == gitLabTestSystem {
+			reply["result"] = M{"tools": []M{}}
 		} else if employee {
 			reply["result"] = M{"tools": a.employeeJiraTools(s, p)}
 		} else {
@@ -682,6 +684,10 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		}
 		if employee && service == "gitlab" {
 			reply["result"] = a.callEmployeeGitLab(w, r, s, p, params.Name, params.Arguments)
+			break
+		}
+		if employee && service == gitLabTestSystem {
+			reply["result"] = a.callGitLabTestDelivery(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
 		if employee {

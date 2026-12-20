@@ -93,6 +93,9 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	if r.Operation == "submit" && (!d.RequireProof || d.QwenPawEmployeeID != "" && !p.QwenPawProof) {
 		return out, denied
 	}
+	if isGitLabTestPipelineStart(r) && (p.QwenPawDeliveryRun == "" || in.Key != p.QwenPawDeliveryRun) {
+		return out, denied
+	}
 	sub := s.Grants[gid]
 	id := iam.ID()
 	j := envelope{Arguments: in.args, Principal: p, Input: in, Release: r.ID, Grant: gid, Policy: s.PolicyID, Account: sub.Account, Project: a.project(s, r, sub.Account), Tool: r.key(), Owner: s.Devices[p.ID].Owner, Applicant: sub.Author, System: r.System}
@@ -123,7 +126,7 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	if r.Contract != nil || r.MCP != nil {
 		out.ReceiptID, out.Receipt = out.Receipt, 0
 	}
-	if d.employeeOA() && gid != savedGrant {
+	if d.employeeApproval() && gid != savedGrant {
 		return Result{}, denied
 	}
 	if saved != hash {
@@ -142,6 +145,37 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 		return Result{}, unavailable
 	}
 	return out, nil
+}
+
+var approvalMissing = errors.New("APPROVAL_NOT_FOUND")
+
+// Match the original payload and grant before reading or reconciling a request.
+func (a *App) workloadApprovalStatus(ctx context.Context, s State, p Identity, r Release, in Input) (Result, error) {
+	_, grant, g, ok := s.permit(p.ID, r.key(), "invoke", "", time.Now().Unix())
+	if !ok {
+		return Result{}, denied
+	}
+	if !r.accepts(in) {
+		return Result{}, invalid
+	}
+	if err := a.quota(ctx, p.ID, r.key()); err != nil {
+		return Result{}, err
+	}
+	var id, hash, savedGrant string
+	err := a.DB.QueryRow(ctx, "SELECT id,digest,grant_id FROM calls WHERE instance=$1 AND tool=$2 AND request_key=$3", p.ID, r.key(), in.Key).Scan(&id, &hash, &savedGrant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, approvalMissing
+	}
+	if err != nil {
+		return Result{}, unavailable
+	}
+	if savedGrant != grant {
+		return Result{}, denied
+	}
+	if hash != callDigest(p, g, r, in) {
+		return Result{}, mismatch
+	}
+	return a.status(ctx, p, id)
 }
 
 type decision struct{ ID, Digest, Action, Reason string }

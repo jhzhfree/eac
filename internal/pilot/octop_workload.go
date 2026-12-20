@@ -214,6 +214,10 @@ func workloadProofID(proof, access, method, audience, thumbprint string, now tim
 }
 
 func (o *workloadAuth) active(ctx context.Context, client, generation string) error {
+	return o.checkPolicy(ctx, client, generation, nil)
+}
+
+func (o *workloadAuth) checkPolicy(ctx context.Context, client, generation string, scope url.Values) error {
 	if !o.clientID.MatchString(client) || !workloadGeneration.MatchString(generation) {
 		return unauthorized
 	}
@@ -221,6 +225,7 @@ func (o *workloadAuth) active(ctx context.Context, client, generation string) er
 	if err != nil {
 		return unavailable
 	}
+	req.URL.RawQuery = scope.Encode()
 	req.Header.Set("Authorization", "Bearer "+o.policySecret)
 	resp, err := o.client.Do(req)
 	if err != nil {

@@ -114,6 +114,7 @@ type App struct {
 	auth                                            auth
 	octopJira, octopOA, qwenPawJira, qwenPawOA      *workloadAuth
 	qwenPawGitLab                                   *workloadAuth
+	qwenPawGitLabTest                               *workloadAuth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client
@@ -155,7 +156,7 @@ func (d Device) ready() bool {
 func (d Device) externalWorkload() bool {
 	return d.OctopEmployeeID != 0 || d.QwenPawEmployeeID != ""
 }
-func (d Device) employeeOA() bool {
+func (d Device) employeeApproval() bool {
 	return d.QwenPawEmployeeID != "" || d.OctopEmployeeID > 0 && d.octopService() == "oa"
 }
 func (d Device) octopService() string {
@@ -383,6 +384,12 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		out["id"] = x.Code
 	case "candidate":
 		m := c.Manifest
+		if m.System == gitLabTestSystem {
+			r := Release{Manifest: m}
+			if !isGitLabTestPipelineStart(r) && !isGitLabTestPipelineRead(r) {
+				return nil, denied
+			}
+		}
 		if !c.imported && (m.Remote != "" || m.OriginPin != "" || m.Replaces != "") {
 			return nil, denied
 		}
@@ -565,7 +572,7 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 		device := s.Devices[x.Instance]
 		if rel.Operation == "submit" && !device.RequireProof ||
-			device.QwenPawEmployeeID != "" && rel.Operation != "list" && !isOAProcessing(rel) {
+			device.QwenPawEmployeeID != "" && rel.Operation != "list" && !isEmployeeApproval(rel) {
 			return nil, denied
 		}
 		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel, x.Instance) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {

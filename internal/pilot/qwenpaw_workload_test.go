@@ -67,6 +67,13 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 			t.Fatalf("unable to load %s connector fixture", service)
 		}
 	}
+	if processing {
+		vault["plat-gitlab-test-key"] = iam.ID()
+		data, err := os.ReadFile(filepath.Join(examples, "gitlab", "qwenpaw-test-connectors.json"))
+		if err != nil || json.Unmarshal(data, &profiles) != nil {
+			t.Fatal("unable to load GitLab test connector fixture")
+		}
+	}
 	config, _ := json.Marshal(profiles)
 	credentials, _ := json.Marshal(vault)
 	if app.RegisterREST(string(config), string(credentials)) != nil {

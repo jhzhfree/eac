@@ -22,9 +22,13 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 	tokens := map[string]string{"101": iam.ID(), "202": iam.ID()}
 	var mu sync.Mutex
 	calls := map[string]int{}
+	delivery := newGitLabDeliveryFixture(t, app, vault["plat-gitlab-test-key"], tokens["101"])
 	git := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := strings.TrimPrefix(r.URL.Path, "/api/v4/projects/")
 		project, operation, _ := strings.Cut(target, "/")
+		if delivery != nil && project == "101" && delivery.serve(w, r, operation) {
+			return
+		}
 		if r.Method != http.MethodGet || tokens[project] == "" || r.Header.Get("PRIVATE-TOKEN") != tokens[project] ||
 			r.Header.Get("Authorization") != "" || r.Header.Get("X-EAC-Subject") != "" {
 			t.Error("GitLab received a request with the wrong project account or credentials")
@@ -102,6 +106,15 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 			GitLabTokenFile: file(id+"-gitlab.key", []byte(tokens[id])),
 		}
 	}
+	if delivery != nil {
+		project := cfg.Projects["101"]
+		project.TestPipeline = &gitlab.TestPipelineConfig{
+			EACSecretFile: file("delivery-eac.key", []byte(delivery.secret)),
+			TokenFile:     file("delivery-gitlab.key", []byte(delivery.writeToken)),
+			CISHA256:      delivery.digest, UnitJob: "unit_tests", DeployJob: "deploy_test", Environment: "test",
+		}
+		cfg.Projects["101"] = project
+	}
 	handler, err := gitlab.NewHandler(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +127,8 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 			if err != nil || json.Unmarshal(data, &owners) != nil || owners[projects[project]] == "" ||
 				owners[projects[project]] != r.Header.Get("X-EAC-Subject") ||
 				!oaID.MatchString(r.Header.Get("X-EAC-Request-Id")) ||
-				!strings.HasPrefix(r.URL.Path+"/", "/projects/"+project+"/") {
+				(!strings.HasPrefix(r.URL.Path+"/", "/projects/"+project+"/") &&
+					r.URL.Path != "/pipeline-receipts/"+r.Header.Get("X-EAC-Request-Id")) {
 				t.Error("GitLab adapter received a request outside the granted employee and project")
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -124,6 +138,10 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 	}))
 	t.Cleanup(adapter.Close)
 	for _, account := range app.rest["gitlab"].members {
+		account.Endpoint, account.backend.client = adapter.URL, adapter.Client()
+	}
+	if delivery != nil {
+		account := app.rest[gitLabTestSystem].member("plat-gitlab-test")
 		account.Endpoint, account.backend.client = adapter.URL, adapter.Client()
 	}
 	t.Cleanup(func() {

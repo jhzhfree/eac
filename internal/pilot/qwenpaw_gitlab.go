@@ -97,12 +97,7 @@ func validGitLabArguments(tool string, args M) bool {
 
 func (a *App) callEmployeeGitLab(w http.ResponseWriter, req *http.Request, s State, p Identity, tool string, raw json.RawMessage) M {
 	ctx := req.Context()
-	failure := func(code string) M {
-		if a.event(ctx, p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": code}) != nil {
-			code = "UPSTREAM_UNAVAILABLE"
-		}
-		return M{"isError": true, "content": []M{{"type": "text", "text": code}}, "structuredContent": M{"code": code}}
-	}
+	failure := a.gitLabToolFailure(w, req, p)
 	r, project := a.employeeGitLabGrant(s, p, tool, "invoke")
 	if project == "" {
 		return failure("ASSET_UNAVAILABLE")
@@ -126,6 +121,14 @@ func (a *App) callEmployeeGitLab(w http.ResponseWriter, req *http.Request, s Sta
 	}
 	data := (*out.Records)[0]
 	data["asset_id"] = project
-	content, _ := json.Marshal(data)
-	return M{"isError": false, "content": []M{{"type": "text", "text": string(content)}}, "structuredContent": data}
+	return employeeToolResult(data)
+}
+
+func (a *App) gitLabToolFailure(w http.ResponseWriter, req *http.Request, p Identity) func(string) M {
+	return func(code string) M {
+		if a.event(req.Context(), p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": code}) != nil {
+			code = "UPSTREAM_UNAVAILABLE"
+		}
+		return M{"isError": true, "content": []M{{"type": "text", "text": code}}, "structuredContent": M{"code": code}}
+	}
 }
