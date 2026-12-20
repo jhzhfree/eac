@@ -1,0 +1,14 @@
+{
+  "origin": "https://jira.example.com/tracker",
+  "caFile": "/run/tls/jira-ca.pem",
+  "projects": {
+    "PLAT": {
+      "eacSecretFile": "/run/secrets/plat-key",
+      "jiraTokenFile": "/run/secrets/jira-plat-pat"
+    },
+    "FIN": {
+      "eacSecretFile": "/run/secrets/fin-key",
+      "jiraTokenFile": "/run/secrets/jira-fin-pat"
+    }
+  }
+}

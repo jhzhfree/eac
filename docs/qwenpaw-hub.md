@@ -1,6 +1,6 @@
 # QwenPaw Hub 接入 EAC
 
-QwenPaw 使用当前员工会话签发 RS256 工作负载令牌。EAC 核对签发方、服务受众、Hub 实例与员工登记，并通过 Hub 在线校验员工状态。Jira、OA 与 GitLab 分别使用 `/mcp/qwenpaw/jira`、`/mcp/qwenpaw/oa` 和 `/mcp/qwenpaw/gitlab`。Jira 支持项目发现、详情和近期工单。OA 支持查询工单、提交审批申请和查询回执。GitLab 支持项目发现、项目概览、合并请求和流水线。只读令牌最长有效 60 秒，OA 审批令牌最长有效五分钟，并在每次调用时核验持钥证明。
+QwenPaw 使用当前员工会话签发 RS256 工作负载令牌。EAC 核对签发方、服务受众、Hub 实例与员工登记，并通过 Hub 在线校验员工状态。Jira、OA 与 GitLab 分别使用 `/mcp/qwenpaw/jira`、`/mcp/qwenpaw/oa` 和 `/mcp/qwenpaw/gitlab`。Jira 支持项目发现、工单详情、近期列表和分页搜索。OA 支持查询工单、提交审批申请和查询回执。GitLab 支持项目发现、项目概览、合并请求和流水线。只读令牌最长有效 60 秒，OA 审批令牌最长有效五分钟，并在每次调用时核验持钥证明。
 
 ## 部署与登记
 
@@ -30,6 +30,21 @@ QwenPaw 使用当前员工会话签发 RS256 工作负载令牌。EAC 核对签�
 ```
 
 作者为登记实例和活动工具版本提交 `subscribe`，填入获准项目的 `Account`、`Action=both` 和到期时间。审核人执行 `grant`。同一实例在每个工具与动作上使用一个项目业务账号。适配器请求中的 `X-EAC-Subject` 为 `qwenpaw-employee-<Hub 用户 ID>`。撤销订阅、封禁登记或停用员工后，EAC 拒绝新的业务读取。
+
+## 启用 Jira 分页搜索
+
+1. 部署面向 Jira Data Center REST API v2 的 Jira 适配器。按项目配置独立的 EAC 业务凭据及具有相应项目读取权限的 Jira PAT。`origin` 支持 Jira 的上下文路径。Jira 使用系统信任的 CA 时可以省略 `caFile`。[适配器配置示例](../examples/jira/adapter.json)
+
+   ```sh
+   go build -o jira-adapter ./cmd/jira-adapter
+   ./jira-adapter -listen 0.0.0.0:8080 -config /etc/eac/jira.json \
+     -tls-cert /run/tls/adapter.crt -tls-key /run/tls/adapter.key
+   ```
+
+2. 使用现有 Jira 连接的 `GET /issues` 路由。新部署可参考 [Jira 连接配置](../examples/jira/octop-connectors.json)。已有部署在原地址更新适配器后，可在原 `jira` 系统提交 [分页搜索清单](../examples/jira/qwenpaw-search-manifests.json) 进行审核和激活。
+3. 单独为获准员工批准 `search_jira_issues` 的 `both` 订阅，绑定对应项目账号和到期时间。员工在 **企业应用 → Jira** 加载项目后，会在获准项目看到分页搜索。详情、近期列表和搜索分别检查工具权限。
+
+每页最多十张工单，可筛选最近 7、30 或 90 天更新的工单。`start_at` 默认 0，最大 990。结果按更新时间倒序、工单键升序排列。翻页时沿用原时间范围，期间更新工单可能改变实时列表。适配器从项目和时间范围生成固定查询，并核对每张返回工单的项目和工单键。
 
 ## 启用 OA 审批执行
 
@@ -125,4 +140,4 @@ EAC 为同一任务保存一个审批记录。触发回包丢失时按原调用�
 go test -count=1 -v ./internal/pilot -run '^TestQwenPawLive$'
 ```
 
-验收启用真实 Hub、EAC、GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、GitLab 项目发现、过滤及分页、跨项目拒绝、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式覆盖 EAC 代码提交、文件版本变化、同一提交的测试审批、提交和测试回包丢失后对账、测试失败与任务群岗位撤销。
+验收启用真实 Hub、EAC、Jira 与 GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、Jira 时间筛选和分页上限、GitLab 项目发现、跨项目拒绝、异常搜索结果、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式覆盖 EAC 代码提交、文件版本变化、同一提交的测试审批、提交和测试回包丢失后对账、测试失败与任务群岗位撤销。

@@ -1,0 +1,39 @@
+[
+  {
+    "System": "jira",
+    "Service": "jira",
+    "Tool": "search_jira_issues",
+    "Description": "Find Jira issues in an authorized project by update window and page",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/issues",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "query", "target": "projectKey", "required": true},
+        "start_at": {"type": "integer", "in": "query", "target": "startAt", "default": "0"},
+        "updated_within_days": {"type": "integer", "in": "query", "target": "updatedWithinDays"}
+      },
+      "outputs": {
+        "start_at": {"type": "integer", "path": "start_at"},
+        "has_more": {"type": "boolean", "path": "has_more"},
+        "items": {
+          "type": "array",
+          "path": "items",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "issue_key": {"type": "string"},
+                "summary": {"type": "string"},
+                "status": {"type": "string"},
+                "issue_type": {"type": "string"}
+              },
+              "required": ["issue_key", "summary", "status", "issue_type"]
+            }
+          }
+        }
+      }
+    }
+  }
+]

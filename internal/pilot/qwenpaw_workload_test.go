@@ -96,6 +96,10 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 	}
 	receipts := map[string]M{}
 	for _, service := range []string{"jira", "oa"} {
+		var jiraHandler http.Handler
+		if service == "jira" {
+			jiraHandler = newQwenPawJiraFixture(t, vault)
+		}
 		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			project, subject := r.Header.Get("X-EAC-Project"), r.Header.Get("X-EAC-Subject")
 			keyName := func(project string) string {
@@ -107,7 +111,11 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/health" &&
 				(bearer(r) == vault[keyName("PLAT")] || bearer(r) == vault[keyName("FIN")]) {
-				write(w, 200, M{})
+				if jiraHandler != nil {
+					jiraHandler.ServeHTTP(w, r)
+				} else {
+					write(w, 200, M{})
+				}
 				return
 			}
 			var owners map[string]string
@@ -124,13 +132,9 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 			mu.Lock()
 			defer mu.Unlock()
 			observed[service][project] = true
-			if service == "jira" && r.Method == http.MethodGet && r.URL.Path == "/issues" {
-				key := r.URL.Query().Get("issue")
-				if key == "" || key == project+"-42" {
-					write(w, 200, M{"items": []M{{"subject": subject, "project": project, "issue_key": project + "-42",
-						"summary": project + " fixture issue", "status": "Open", "issue_type": "Task", "internal": "excluded"}}})
-					return
-				}
+			if jiraHandler != nil {
+				jiraHandler.ServeHTTP(w, r)
+				return
 			}
 			if lookup {
 				receipt := receipts[id]

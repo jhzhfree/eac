@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/jhzhfree/eac/internal/jira"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -38,7 +39,7 @@ func TestOctopJiraLive(t *testing.T) {
 		key := r.URL.Query().Get("issue")
 		if r.Method != http.MethodGet || !strings.HasPrefix(subject, "octop-employee-") ||
 			secrets[strings.ToLower(project)+"-key"] == "" || bearer(r) != secrets[strings.ToLower(project)+"-key"] ||
-			r.URL.Query().Get("projectKey") != project || key != "" && !jiraIssueInProject(key, project) {
+			r.URL.Query().Get("projectKey") != project || key != "" && !jira.IssueInProject(key, project) {
 			t.Errorf("Jira received a request outside its published employee and project scope")
 			w.WriteHeader(http.StatusForbidden)
 			return
