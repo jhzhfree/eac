@@ -154,6 +154,9 @@ func (d Device) ready() bool {
 func (d Device) externalWorkload() bool {
 	return d.OctopEmployeeID != 0 || d.QwenPawEmployeeID != ""
 }
+func (d Device) employeeOA() bool {
+	return d.QwenPawEmployeeID != "" || d.OctopEmployeeID > 0 && d.octopService() == "oa"
+}
 func (d Device) octopService() string {
 	if d.OctopService == "" {
 		return "jira"
@@ -311,7 +314,8 @@ var roles = map[string]string{
 	"policyDraft": "author", "policyApprove": "reviewer", "policyActivate": "operator",
 	"system": "author", "candidate": "author", "approve": "reviewer", "reject": "reviewer", "activate": "operator", "canary": "operator",
 	"invite": "operator", "rotate": "operator", "revokeKey": "operator", "block": "operator", "unblock": "operator",
-	"start": "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "reapprove": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
+	"enableQwenPawProof": "operator",
+	"start":              "enroll", "finish": "enroll", "subscribe": "author", "delegate": "user", "grant": "reviewer", "reapprove": "reviewer", "refuse": "reviewer", "revoke": "operator", "withdraw": "user",
 }
 
 func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
@@ -463,7 +467,7 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 			return nil, invalid
 		}
 		if x.QwenPawEmployeeID != "" {
-			if a.qwenPawJira == nil || x.Platform != "qwenpaw" || x.RequireProof ||
+			if a.qwenPawJira == nil || x.Platform != "qwenpaw" ||
 				!qwenPawClient.MatchString(x.Client) || x.Client != qwenPawClientFor(x.QwenPawEmployeeID) || x.Subject != x.Client {
 				return nil, invalid
 			}
@@ -475,6 +479,12 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		x.Credential, invite = iam.Invite(now)
 		s.Devices[id] = x
 		out["invitation"] = invite
+	case "enableQwenPawProof":
+		if d.QwenPawEmployeeID == "" || s.Blocked["device/"+id] || a.qwenPawOA == nil {
+			return nil, denied
+		}
+		d.RequireProof = true
+		s.Devices[id] = d
 	case "start", "finish", "rotate", "revokeKey":
 		if d.App == "" || d.externalWorkload() || s.Blocked["device/"+id] {
 			return nil, denied
@@ -553,7 +563,8 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 			return nil, denied
 		}
 		device := s.Devices[x.Instance]
-		if rel.Operation == "submit" && !device.RequireProof || device.QwenPawEmployeeID != "" && rel.Operation != "list" {
+		if rel.Operation == "submit" && !device.RequireProof ||
+			device.QwenPawEmployeeID != "" && rel.Operation != "list" && !isOAProcessing(rel) {
 			return nil, denied
 		}
 		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel, x.Instance) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {

@@ -1,13 +1,16 @@
 package pilot
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +28,15 @@ func TestQwenPawLive(t *testing.T) {
 	if python == "" {
 		python = filepath.Join(checkout, ".venv", "bin", "python")
 	}
+	for _, mode := range []string{"read_only", "processing"} {
+		t.Run(mode, func(t *testing.T) {
+			qwenPawAcceptance(t, checkout, cache, python, mode == "processing")
+		})
+	}
+}
+
+func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing bool) {
+	t.Helper()
 	db := isolatedDB(t)
 	gateway := httptest.NewUnstartedServer(nil)
 	defer gateway.Close()
@@ -59,6 +71,17 @@ func TestQwenPawLive(t *testing.T) {
 	}
 	var mu sync.Mutex
 	observed := map[string]map[string]bool{"jira": {}, "oa": {}}
+	type order struct {
+		version int64
+		status  string
+		posts   int
+		lookups int
+	}
+	orders := map[string]*order{}
+	for _, key := range []string{"PLAT-42", "PLAT-43", "PLAT-44", "PLAT-45", "FIN-42"} {
+		orders[key] = &order{version: 3, status: "PENDING"}
+	}
+	receipts := map[string]M{}
 	for _, service := range []string{"jira", "oa"} {
 		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			project, subject := r.Header.Get("X-EAC-Project"), r.Header.Get("X-EAC-Subject")
@@ -76,17 +99,19 @@ func TestQwenPawLive(t *testing.T) {
 			}
 			var owners map[string]string
 			data, err := os.ReadFile(fixture)
+			id := r.Header.Get("X-EAC-Request-Id")
+			lookup := service == "oa" && r.Method == http.MethodGet && r.URL.Path == "/receipts/"+id
 			if err != nil || json.Unmarshal(data, &owners) != nil || owners[project] == "" || subject != owners[project] ||
 				vault[keyName(project)] == "" || bearer(r) != vault[keyName(project)] ||
-				r.Method != http.MethodGet || r.URL.Query().Get("projectKey") != project {
+				!oaID.MatchString(id) || !lookup && r.URL.Query().Get("projectKey") != project {
 				t.Errorf("%s received a request outside its approved employee, project or method", service)
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			mu.Lock()
+			defer mu.Unlock()
 			observed[service][project] = true
-			mu.Unlock()
-			if service == "jira" && r.URL.Path == "/issues" {
+			if service == "jira" && r.Method == http.MethodGet && r.URL.Path == "/issues" {
 				key := r.URL.Query().Get("issue")
 				if key == "" || key == project+"-42" {
 					write(w, 200, M{"items": []M{{"subject": subject, "project": project, "issue_key": project + "-42",
@@ -94,13 +119,72 @@ func TestQwenPawLive(t *testing.T) {
 					return
 				}
 			}
-			if service == "oa" && r.URL.Path == "/work-orders/"+project+"-42" {
-				write(w, 200, M{"subject": subject, "project": project, "orderId": project + "-42",
-					"summary": project + " fixture order", "status": "PENDING", "version": 3, "internal": "excluded"})
+			if lookup {
+				receipt := receipts[id]
+				if receipt == nil || receipt["subject"] != subject || receipt["project"] != project {
+					t.Error("unscoped OA receipt lookup")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				key := receipt["orderId"].(string)
+				orders[key].lookups++
+				if key == "PLAT-43" && orders[key].lookups == 1 {
+					receipt = maps.Clone(receipt)
+					receipt["requestId"] = iam.ID()
+				}
+				write(w, 200, receipt)
 				return
 			}
-			if service != "oa" || r.URL.Path != "/work-orders/PLAT-99" || project != "PLAT" {
-				t.Errorf("%s received an unexpected target", service)
+			key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/work-orders/"), "/decisions")
+			job := orders[key]
+			if service == "oa" && strings.HasPrefix(key, project+"-") && job != nil {
+				row := func() M {
+					return M{"subject": subject, "project": project, "orderId": key, "summary": project + " fixture order",
+						"status": job.status, "version": job.version, "internal": "excluded"}
+				}
+				if r.Method == http.MethodGet && r.URL.Path == "/work-orders/"+key {
+					write(w, 200, row())
+					return
+				}
+				if processing && r.Method == http.MethodPost && r.URL.Path == "/work-orders/"+key+"/decisions" && r.Header.Get("Idempotency-Key") == id {
+					job.posts++
+					var reviewer string
+					if db.QueryRow(r.Context(), "SELECT reviewer FROM calls WHERE id=$1 AND status='DISPATCHING'", id).Scan(&reviewer) != nil || reviewer != "reviewer" {
+						t.Error("an OA write bypassed the reviewer")
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					var body struct {
+						Version int64  `json:"expectedVersion"`
+						Action  string `json:"decision"`
+						Comment string `json:"comment"`
+					}
+					if decode(r.Body, &body) != nil || body.Version != job.version || job.status != "PENDING" || body.Comment == "" {
+						w.WriteHeader(http.StatusConflict)
+						return
+					}
+					switch body.Action {
+					case "COMPLETE":
+						job.status = "COMPLETED"
+					case "RETURN":
+						job.status = "RETURNED"
+					default:
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					job.version++
+					receipt := row()
+					receipt["receiptId"], receipt["requestId"] = 2000+len(receipts)+1, id
+					receipts[id] = receipt
+					if key == "PLAT-43" || key == "PLAT-45" {
+						panic(http.ErrAbortHandler) // OA commits the work order before the reply is lost.
+					}
+					write(w, 200, receipt)
+					return
+				}
+			}
+			if service != "oa" || r.Method != http.MethodGet || r.URL.Path != "/work-orders/PLAT-99" || project != "PLAT" {
+				t.Errorf("%s received an unexpected target or method", service)
 			}
 			w.WriteHeader(http.StatusForbidden)
 		}))
@@ -109,11 +193,21 @@ func TestQwenPawLive(t *testing.T) {
 			account.Endpoint, account.backend.client = upstream.URL, upstream.Client()
 		}
 	}
+	if processing {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			app.RunJobs(ctx)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	workspace := t.TempDir()
 	test := exec.CommandContext(t.Context(), python, "-m", "pytest", "-q", "--tb=short", "--show-capture=no", "-p", "no:cacheprovider", "tests/unit/hub/test_eac_live.py")
 	test.Dir = checkout
 	test.Env = append(os.Environ(),
 		"QWENPAW_EAC_TEST_EXAMPLES="+examples, "QWENPAW_EAC_TEST_SUBJECTS="+fixture,
+		"QWENPAW_EAC_TEST_PROCESSING="+strconv.FormatBool(processing),
 		"QWENPAW_DEPENDENCY_STATE_DIR="+filepath.Join(workspace, "dependencies"),
 		"QWENPAW_WORKING_DIR="+filepath.Join(workspace, "qwenpaw"), "PYTHONDONTWRITEBYTECODE=1",
 	)
@@ -124,5 +218,17 @@ func TestQwenPawLive(t *testing.T) {
 		if !projects["PLAT"] || !projects["FIN"] {
 			t.Errorf("%s did not observe a scoped read for both employees", service)
 		}
+	}
+	for key, job := range orders {
+		want := 0
+		if processing && (key == "PLAT-42" || key == "PLAT-43" || key == "PLAT-45") {
+			want = 1
+		}
+		if job.posts != want || job.version != 3+int64(want) {
+			t.Errorf("%s: observed %d POSTs and version %d", key, job.posts, job.version)
+		}
+	}
+	if processing && (orders["PLAT-42"].lookups != 0 || orders["PLAT-43"].lookups < 2 || orders["PLAT-45"].lookups != 1) {
+		t.Fatal("the fixture did not observe the expected receipt reconciliations")
 	}
 }

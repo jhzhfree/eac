@@ -88,10 +88,13 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 	d := s.Devices[id]
 	p := Identity{ID: id, Delegate: g.Delegate}
 	var job envelope
-	octopOA := d.OctopEmployeeID > 0 && d.octopService() == "oa"
-	if octopOA {
+	employeeOA := d.employeeOA()
+	workloadActive := func(ctx context.Context, p Identity, d Device, r Release) bool {
+		return p.Stamp == digest(d) && a.octopOAActive(ctx, p, d) == nil && a.qwenPawActive(ctx, p, d, r) == nil
+	}
+	if employeeOA {
 		if grantID != gid || key != "oa/"+oaSubmitTool || a.open(c.ID, blob, &job) != nil ||
-			job.Principal.ID != id || job.Project != a.project(s, r, g.Account) || a.octopOAActive(ctx, job.Principal, d) != nil {
+			job.Principal.ID != id || job.Project != a.project(s, r, g.Account) || !workloadActive(ctx, job.Principal, d, r) {
 			return nil, denied
 		}
 		p = job.Principal
@@ -114,7 +117,7 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		if !yes || rr.ID != r.ID || gg.Account != g.Account || !a.current(&next, rr) {
 			return false
 		}
-		return !octopOA || approved == gid && job.Project == a.project(next, rr, gg.Account) && a.octopOAActive(ctx, p, next.Devices[id]) == nil
+		return !employeeOA || approved == gid && job.Project == a.project(next, rr, gg.Account) && workloadActive(ctx, p, next.Devices[id], rr)
 	})
 	if e != nil {
 		return M{"status": "UNKNOWN"}, nil

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/contract"
 )
 
@@ -24,17 +25,24 @@ const (
 )
 
 var (
-	oaProject        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
-	oaOrder          = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$`)
-	oaID             = regexp.MustCompile(`^[a-f0-9]{48}$`)
-	oaVersionChanged = errors.New("OA_WORK_ORDER_VERSION_CHANGED")
+	oaProject            = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
+	oaOrder              = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$`)
+	oaID                 = regexp.MustCompile(`^[a-f0-9]{48}$`)
+	oaVersionChanged     = errors.New("OA_WORK_ORDER_VERSION_CHANGED")
+	oaApplicationMissing = errors.New("OA_APPLICATION_NOT_FOUND")
 )
+
+func isOAProcessing(r Release) bool {
+	return r.key() == "oa/"+oaSubmitTool && r.System == "oa" && r.Operation == "submit" &&
+		r.Contract != nil && r.Contract.Method == http.MethodPost && r.Contract.Path == oaSubmitPath
+}
 
 func (a *App) employeeOAGrant(s State, p Identity, tool, action string) (Release, string) {
 	if tool != oaReadTool && tool != oaSubmitTool {
 		return Release{}, ""
 	}
-	if tool == oaSubmitTool && s.Devices[p.ID].QwenPawEmployeeID != "" {
+	d := s.Devices[p.ID]
+	if tool == oaSubmitTool && d.QwenPawEmployeeID != "" && (!p.QwenPawProof || !d.RequireProof) {
 		return Release{}, ""
 	}
 	r, _, grant, ok := s.permit(p.ID, "oa/"+tool, action, "", time.Now().Unix())
@@ -42,7 +50,7 @@ func (a *App) employeeOAGrant(s State, p Identity, tool, action string) (Release
 		return Release{}, ""
 	}
 	if tool == oaReadTool && (r.Operation != "list" || r.Contract.Method != http.MethodGet || r.Contract.Path != oaOrderPath) ||
-		tool == oaSubmitTool && (r.Operation != "submit" || r.Contract.Method != http.MethodPost || r.Contract.Path != oaSubmitPath) {
+		tool == oaSubmitTool && !isOAProcessing(r) {
 		return Release{}, ""
 	}
 	project := a.project(s, r, grant.Account)
@@ -64,12 +72,16 @@ func (a *App) employeeOATools(s State, p Identity) []M {
 		tool["_meta"].(M)["eac/oaProject"] = project
 		tools = append(tools, tool)
 	}
-	if _, project := a.employeeOAGrant(s, p, oaSubmitTool, "invoke"); project != "" {
+	if r, project := a.employeeOAGrant(s, p, oaSubmitTool, "invoke"); project != "" {
+		schema := M{"type": "object", "required": []string{"invocation_id"}, "additionalProperties": false,
+			"properties": M{"invocation_id": M{"type": "string", "pattern": oaID.String()}}}
+		if s.Devices[p.ID].QwenPawEmployeeID != "" {
+			schema = r.Contract.InputSchema()
+		}
 		tools = append(tools, M{
 			"name": oaStatusTool, "description": "Check your processing request and reconcile a missing receipt",
 			"annotations": M{"readOnlyHint": true}, "_meta": M{"eac/oaProject": project},
-			"inputSchema": M{"type": "object", "required": []string{"invocation_id"}, "additionalProperties": false,
-				"properties": M{"invocation_id": M{"type": "string", "pattern": oaID.String()}}},
+			"inputSchema": schema,
 		})
 	}
 	return tools
@@ -86,12 +98,13 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 	if !contract.Unique(raw, false) {
 		return failure("INVALID_ARGUMENT")
 	}
-	if s.Devices[p.ID].QwenPawEmployeeID != "" && name != oaReadTool {
+	qwenPaw := s.Devices[p.ID].QwenPawEmployeeID != ""
+	if qwenPaw && name != oaReadTool && !p.QwenPawProof {
 		return failure("OA_ACCESS_DENIED")
 	}
 	var out Result
 	var err error
-	if name == oaStatusTool {
+	if name == oaStatusTool && !qwenPaw {
 		var query struct {
 			ID string `json:"invocation_id"`
 		}
@@ -100,7 +113,11 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 		}
 		out, err = a.status(ctx, p, query.ID)
 	} else {
-		r, project := a.employeeOAGrant(s, p, name, "invoke")
+		tool := name
+		if name == oaStatusTool {
+			tool = oaSubmitTool
+		}
+		r, project := a.employeeOAGrant(s, p, tool, "invoke")
 		if project == "" {
 			return failure("OA_ACCESS_DENIED")
 		}
@@ -118,18 +135,25 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 			return failure("OA_ACCESS_DENIED")
 		}
 		in, parseErr := r.parseInput(raw)
-		if parseErr != nil || !oaInput(in, name == oaSubmitTool, args.Version, args.Action, args.Comment) {
+		if parseErr != nil || !oaInput(in, tool == oaSubmitTool, args.Version, args.Action, args.Comment) {
 			return failure("INVALID_ARGUMENT")
 		}
-		if name == oaSubmitTool {
+		if tool == oaSubmitTool {
 			// One application per work order version in this employee's approved binding.
 			// The ledger compares the full payload on retries, including the action and comment.
 			in.Key = digest([]any{project, args.Order, args.Version})
-			if err = a.validateNewOAApplication(ctx, s, p, in.Key, project, args.Order, args.Version); err != nil {
+			if name == oaSubmitTool {
+				err = a.validateNewOAApplication(ctx, s, p, in.Key, project, args.Order, args.Version)
+			}
+			if err != nil {
 				return failure(oaFailureCode(err))
 			}
 		}
-		out, err = a.callSnapshot(ctx, s, p, r.key(), in)
+		if name == oaStatusTool {
+			out, err = a.oaApplicationStatus(ctx, s, p, r, in)
+		} else {
+			out, err = a.callSnapshot(ctx, s, p, r.key(), in)
+		}
 		if err == nil && name == oaReadTool {
 			w.Header().Set("X-Trace-Id", out.ID)
 			data := oaOrderRecord(out, args.Order)
@@ -150,7 +174,40 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 	if out.ReceiptID != 0 {
 		data["receipt_id"] = out.ReceiptID
 	}
+	if qwenPaw && out.ExpiresAt != nil {
+		data["expires_at"] = out.ExpiresAt
+	}
 	return oaResult(data)
+}
+
+// The Hub retries or checks an application using its encrypted original arguments.
+// Looking up the existing ledger entry preserves recovery even if the submit reply was lost.
+func (a *App) oaApplicationStatus(ctx context.Context, s State, p Identity, r Release, in Input) (Result, error) {
+	_, grant, g, ok := s.permit(p.ID, r.key(), "invoke", "", time.Now().Unix())
+	if !ok {
+		return Result{}, denied
+	}
+	if !r.accepts(in) {
+		return Result{}, invalid
+	}
+	if err := a.quota(ctx, p.ID, r.key()); err != nil {
+		return Result{}, err
+	}
+	var id, hash, savedGrant string
+	err := a.DB.QueryRow(ctx, "SELECT id,digest,grant_id FROM calls WHERE instance=$1 AND tool=$2 AND request_key=$3", p.ID, r.key(), in.Key).Scan(&id, &hash, &savedGrant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, oaApplicationMissing
+	}
+	if err != nil {
+		return Result{}, unavailable
+	}
+	if savedGrant != grant {
+		return Result{}, denied
+	}
+	if hash != callDigest(p, g, r, in) {
+		return Result{}, mismatch
+	}
+	return a.status(ctx, p, id)
 }
 
 func oaFailureCode(err error) string {
@@ -159,7 +216,7 @@ func oaFailureCode(err error) string {
 		return "OA_ACCESS_DENIED"
 	case mismatch:
 		return "OA_APPLICATION_CONFLICT"
-	case oaVersionChanged:
+	case oaVersionChanged, oaApplicationMissing:
 		return err.Error()
 	case invalid:
 		return "INVALID_ARGUMENT"

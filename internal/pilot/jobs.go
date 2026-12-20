@@ -89,7 +89,8 @@ func (a *App) open(id string, blob []byte, v any) error {
 }
 func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid string, in Input, hash string) (Result, error) {
 	var out Result
-	if r.Operation == "submit" && !s.Devices[p.ID].RequireProof {
+	d := s.Devices[p.ID]
+	if r.Operation == "submit" && (!d.RequireProof || d.QwenPawEmployeeID != "" && !p.QwenPawProof) {
 		return out, denied
 	}
 	sub := s.Grants[gid]
@@ -115,15 +116,14 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	auto := r.MCP != nil && r.Operation == "submit" && a.sources[r.Source] != nil && a.sources[r.Source].ReceiptTool != ""
 	e = tx.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status,sealed,expires,due,receipt_next)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,least(now()+interval '10 minutes',to_timestamp($10)),now(),case when $11 then now() end)
- ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,grant_id,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until), auto).Scan(&out.ID, &out.Status, &saved, &savedGrant, &out.Receipt)
+ ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,grant_id,coalesce(receipt,0),expires`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until), auto).Scan(&out.ID, &out.Status, &saved, &savedGrant, &out.Receipt, &out.ExpiresAt)
 	if e != nil {
 		return Result{}, unavailable
 	}
 	if r.Contract != nil || r.MCP != nil {
 		out.ReceiptID, out.Receipt = out.Receipt, 0
 	}
-	d := s.Devices[p.ID]
-	if d.OctopEmployeeID > 0 && d.octopService() == "oa" && gid != savedGrant {
+	if d.employeeOA() && gid != savedGrant {
 		return Result{}, denied
 	}
 	if saved != hash {
@@ -133,6 +133,8 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 		info := M{"revision": r.ID, "key": r.key(), "digest": hash, "delegate": p.Delegate, "account": sub.Account, "policy": s.PolicyID, "platform": d.Platform, "app": d.App}
 		if d.OctopEmployeeID > 0 {
 			info["employeeId"], info["agentId"] = d.OctopEmployeeID, d.Agent
+		} else if d.QwenPawEmployeeID != "" {
+			info["employeeId"], info["hubInstance"] = d.QwenPawEmployeeID, d.Agent
 		}
 		_, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", p.ID, status, id, info)
 	}

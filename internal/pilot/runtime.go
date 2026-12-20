@@ -17,6 +17,7 @@ type Identity struct {
 	Until               int64
 	OctopGeneration     string `json:",omitempty"`
 	QwenPawGeneration   string `json:",omitempty"`
+	QwenPawProof        bool   `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
@@ -38,15 +39,24 @@ func (p Identity) subject(d Device) string {
 }
 
 type Result struct {
-	Records   *[]M   `json:"records,omitempty"`
-	ReceiptID int64  `json:"receiptId,omitempty"`
-	Ref       string `json:"resultRef,omitempty"`
-	ID        string `json:"invocationId"`
-	Status    string `json:"status"`
+	Records   *[]M       `json:"records,omitempty"`
+	ReceiptID int64      `json:"receiptId,omitempty"`
+	Ref       string     `json:"resultRef,omitempty"`
+	ID        string     `json:"invocationId"`
+	Status    string     `json:"status"`
+	ExpiresAt *time.Time `json:"-"`
 	ticketResult
 }
 
 var mismatch = errors.New("IDEMPOTENCY_CONFLICT")
+
+func callDigest(p Identity, g Grant, r Release, in Input) string {
+	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
+	if r.Contract != nil || r.MCP != nil {
+		return digest([]any{hash, in.args})
+	}
+	return hash
+}
 
 func (a *App) event(ctx context.Context, actor, action, target string, info M) error {
 	_, err := a.DB.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", actor, action, target, info)
@@ -74,10 +84,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		return out, e
 	}
 	d := s.Devices[p.ID]
-	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
-	if r.Contract != nil || r.MCP != nil {
-		hash = digest([]any{hash, in.args})
-	}
+	hash := callDigest(p, g, r, in)
 	if r.Operation == "submit" || r.Operation == "list" && ctx.Value(asyncKey{}) == true {
 		return a.enqueue(ctx, p, s, r, gid, in, hash)
 	}
@@ -267,7 +274,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 func (a *App) status(ctx context.Context, p Identity, id string) (Result, error) {
 	var x Result
 	var key, rev, gid string
-	err := a.DB.QueryRow(ctx, "SELECT id,status,coalesce(receipt,0),tool,revision,grant_id FROM calls WHERE id=$1 AND instance=$2", id, p.ID).Scan(&x.ID, &x.Status, &x.Receipt, &key, &rev, &gid)
+	err := a.DB.QueryRow(ctx, "SELECT id,status,coalesce(receipt,0),tool,revision,grant_id,expires FROM calls WHERE id=$1 AND instance=$2", id, p.ID).Scan(&x.ID, &x.Status, &x.Receipt, &key, &rev, &gid, &x.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Result{}, denied
 	}
@@ -284,7 +291,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if !ok || r.ID != rev || !p.valid(s) || old.Delegate != p.Delegate || old.Account != g.Account || !a.current(&s, r) {
 		return Result{}, denied
 	}
-	if d.OctopEmployeeID > 0 && d.octopService() == "oa" && (key != "oa/"+oaSubmitTool || gid != current) {
+	if d.employeeOA() && (key != "oa/"+oaSubmitTool || gid != current) {
 		return Result{}, denied
 	}
 	if x.Status == "UNKNOWN" && r.MCP == nil && r.Operation != "list" {

@@ -518,7 +518,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 			fail(w, invalid)
 			return
 		}
-		p, e = auth.identifyQwenPaw(r, s)
+		p, e = auth.identifyQwenPaw(a, r, s, service)
 	} else if auth := a.octopAuth(service); auth != nil && r.Pattern == "POST /mcp/{service}" {
 		if r.URL.EscapedPath() != auth.path || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			fail(w, invalid)

@@ -1,6 +1,6 @@
-# QwenPaw Hub 员工查询接入 EAC
+# QwenPaw Hub 接入 EAC
 
-QwenPaw 使用当前员工会话签发最长 60 秒的 RS256 工作负载令牌。EAC 核对签发方、服务受众、Hub 实例与员工登记，并通过 Hub 在线校验员工状态。QwenPaw 使用各自的 `/mcp/qwenpaw/jira` 和 `/mcp/qwenpaw/oa` 入口。Jira 支持项目发现、详情和近期工单。OA 支持读取已授权工单的标题、状态和版本。
+QwenPaw 使用当前员工会话签发 RS256 工作负载令牌。EAC 核对签发方、服务受众、Hub 实例与员工登记，并通过 Hub 在线校验员工状态。QwenPaw 使用各自的 `/mcp/qwenpaw/jira` 和 `/mcp/qwenpaw/oa` 入口。Jira 支持项目发现、详情和近期工单。OA 支持查询工单、提交审批申请和查询回执。只读令牌最长有效 60 秒，OA 审批令牌最长有效五分钟，并在每次调用时核验持钥证明。
 
 ## 部署与登记
 
@@ -31,6 +31,14 @@ QwenPaw 使用当前员工会话签发最长 60 秒的 RS256 工作负载令牌�
 
 作者为登记实例和活动工具版本提交 `subscribe`，填入获准项目的 `Account`、`Action=both` 和到期时间。审核人执行 `grant`。同一实例在每个工具与动作上使用一个项目业务账号。适配器请求中的 `X-EAC-Subject` 为 `qwenpaw-employee-<Hub 用户 ID>`。撤销订阅、封禁登记或停用员工后，EAC 拒绝新的业务读取。
 
+## 启用 OA 审批执行
+
+1. 参照 [OA 适配器合同](octop-oa.md#oa-适配器合同) 配置业务账号、回执查询和审批写入路由。发布并激活 OA 申请工具 `submit_oa_processing`，为指定组织和环境启用 R2 策略。
+2. 新登记员工时设置 `Device.RequireProof=true`。已有登记由运维发送 `Action=enableQwenPawProof`，`ID` 传原登记编号，`Version` 取当前版本。随后为员工批准处理工具订阅，处理账号与查询账号须对应同一项目。
+3. 在 QwenPaw Hub 中启用 `eac_oa_processing_enabled`。审批人通过 EAC 管理台的 **审批与任务** 核对申请后批准。EAC 排队执行前再次复核员工、项目授权和原工具版本。停用员工或撤销授权会拦截尚未执行的申请。
+
+EAC 按员工登记、项目、工单和工单版本识别重复申请。同一版本上改动动作或备注会产生冲突。Hub 保存原申请参数，查询状态时用原参数找回 EAC 申请。OA 写入结果未知时，EAC 用原申请编号查回执，核对编号、项目和员工后确认结果。审核和写入须在原授权有效期内完成，当前最长五分钟。
+
 ## 隔离联调
 
 准备一次性 PostgreSQL、Redis 和已安装测试依赖的 QwenPaw 检出。设置 `EAC_TEST_DATABASE`、`EAC_TEST_REDIS` 和 `EAC_TEST_QWENPAW_CHECKOUT`。可用 `EAC_TEST_QWENPAW_PYTHON` 指定 Python，默认使用检出的 `.venv/bin/python`。
@@ -39,4 +47,4 @@ QwenPaw 使用当前员工会话签发最长 60 秒的 RS256 工作负载令牌�
 go test -count=1 -v ./internal/pilot -run '^TestQwenPawLive$'
 ```
 
-验收启用真实 Hub、EAC 和 TLS，并使用模拟目录、Jira 与 OA。用例覆盖两个员工的获准项目与工单、私人智能体读取、跨项目和工单越权、服务受众与 Hub 实例校验、撤权，以及 OA 写操作拒绝。
+验收启用真实 Hub、EAC 和 TLS，并使用模拟目录、Jira 与 OA。用例覆盖私人智能体读取、越权拒绝、令牌受众、持钥证明重放拒绝、独立审批、并发与重复申请保护、提交回包丢失后找回申请、OA 回执对账和排队后撤权。

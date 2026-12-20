@@ -98,10 +98,10 @@ func httpsEndpoint(u *url.URL) bool {
 		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.RawPath == ""
 }
 
-func (o *workloadAuth) verify(r *http.Request, maxLifetime time.Duration) (*oidc.IDToken, string, error) {
+func (o *workloadAuth) verify(r *http.Request, maxLifetime time.Duration, proofRequired bool) (*oidc.IDToken, string, error) {
 	token := bearer(r)
 	proof := r.Header.Values("DPoP")
-	if o.proofRequired {
+	if proofRequired {
 		var ok bool
 		token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
 		if !ok || len(proof) != 1 {
@@ -123,7 +123,7 @@ func (o *workloadAuth) verify(r *http.Request, maxLifetime time.Duration) (*oidc
 }
 
 func (o *workloadAuth) identifyOctop(a *App, r *http.Request, s State, service string) (Identity, error) {
-	verified, token, err := o.verify(r, 5*time.Minute)
+	verified, token, err := o.verify(r, 5*time.Minute, o.proofRequired)
 	if err != nil {
 		return Identity{}, err
 	}
@@ -151,16 +151,8 @@ func (o *workloadAuth) identifyOctop(a *App, r *http.Request, s State, service s
 			continue
 		}
 		if o.proofRequired {
-			replay := octopProofID(r.Header.Get("DPoP"), token, r.Method, o.audience, claims.Confirmation.Jkt, time.Now())
-			if replay == "" {
-				return Identity{}, unauthorized
-			}
-			fresh, err := a.Cache.SetNX(ctx, "octop-proof:"+replay, "1", 120*time.Second).Result()
-			if err != nil {
-				return Identity{}, unavailable
-			}
-			if !fresh {
-				return Identity{}, unauthorized
+			if err := o.consumeProof(a, r, token, claims.Confirmation.Jkt, "octop-proof:"); err != nil {
+				return Identity{}, err
 			}
 		}
 		if err := o.active(ctx, d.Client, claims.Generation); err != nil {
@@ -171,7 +163,22 @@ func (o *workloadAuth) identifyOctop(a *App, r *http.Request, s State, service s
 	return Identity{}, unauthorized
 }
 
-func octopProofID(proof, access, method, audience, thumbprint string, now time.Time) string {
+func (o *workloadAuth) consumeProof(a *App, r *http.Request, access, thumbprint, namespace string) error {
+	replay := workloadProofID(r.Header.Get("DPoP"), access, r.Method, o.audience, thumbprint, time.Now())
+	if replay == "" {
+		return unauthorized
+	}
+	fresh, err := a.Cache.SetNX(r.Context(), namespace+replay, "1", 120*time.Second).Result()
+	if err != nil {
+		return unavailable
+	}
+	if !fresh {
+		return unauthorized
+	}
+	return nil
+}
+
+func workloadProofID(proof, access, method, audience, thumbprint string, now time.Time) string {
 	if len(proof) > 4096 || len(thumbprint) != 43 {
 		return ""
 	}
