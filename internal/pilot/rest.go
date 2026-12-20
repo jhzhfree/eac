@@ -226,6 +226,9 @@ func (p *restProfile) request(ctx context.Context, method string, b contract.Req
 	}
 	if method != "GET" {
 		req.Header.Set("Idempotency-Key", id)
+		// A lost write response must go to receipt lookup. A rewindable body and
+		// an idempotency header otherwise let net/http replay a submitted write.
+		req.GetBody = nil
 		if len(payload) > 0 {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -252,7 +255,7 @@ func (p *restProfile) probe(ctx context.Context) error {
 	resp.Body.Close()
 	return nil
 }
-func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, account, who, id string, args M, lookup bool) ([]M, int64, error) {
+func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, account, who, id string, args M, lookup bool, authorize func(context.Context) bool) ([]M, int64, error) {
 	p, err := a.resolve(ctx, p)
 	if err != nil {
 		return nil, 0, err
@@ -280,6 +283,9 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 		if err != nil {
 			return nil, 0, invalid
 		}
+	}
+	if authorize != nil && !authorize(ctx) {
+		return nil, 0, denied
 	}
 	resp, e := p.request(ctx, method, b, who, id)
 	if e != nil {

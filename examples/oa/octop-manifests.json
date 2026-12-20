@@ -1,0 +1,46 @@
+[
+  {
+    "System": "oa",
+    "Service": "oa",
+    "Tool": "get_oa_work_order",
+    "Description": "Read an assigned OA work order from an authorized project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/work-orders/{orderId}",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "query", "target": "projectKey", "required": true},
+        "work_order_id": {"type": "string", "in": "path", "target": "orderId", "required": true}
+      },
+      "outputs": {
+        "work_order_id": {"type": "string", "path": "orderId"},
+        "summary": {"type": "string", "path": "summary"},
+        "status": {"type": "string", "path": "status"},
+        "version": {"type": "integer", "path": "version"}
+      }
+    }
+  },
+  {
+    "System": "oa",
+    "Service": "oa",
+    "Tool": "submit_oa_processing",
+    "Description": "Submit one OA processing request for independent approval",
+    "Operation": "submit",
+    "contract": {
+      "method": "POST",
+      "path": "/work-orders/{orderId}/decisions",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "query", "target": "projectKey", "required": true},
+        "work_order_id": {"type": "string", "in": "path", "target": "orderId", "required": true},
+        "expected_version": {"type": "integer", "in": "body", "target": "expectedVersion", "required": true},
+        "action": {"type": "string", "in": "body", "target": "decision", "required": true},
+        "comment": {"type": "string", "in": "body", "target": "comment", "required": true}
+      },
+      "outputs": {
+        "work_order_id": {"type": "string", "path": "orderId"},
+        "status": {"type": "string", "path": "status"},
+        "version": {"type": "integer", "path": "version"}
+      }
+    }
+  }
+]

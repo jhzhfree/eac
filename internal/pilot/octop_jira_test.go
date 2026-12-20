@@ -28,12 +28,7 @@ func TestOctopJiraLive(t *testing.T) {
 		t.Skip("requires the Octop checkout and disposable Redis")
 	}
 	db := isolatedDB(t)
-	reserved, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	octopOrigin := "https://" + reserved.Addr().String()
-	reserved.Close()
+	octopOrigin := reserveOctopOrigin(t)
 	secret := base64.RawURLEncoding.EncodeToString([]byte(iam.ID()))
 	secrets := map[string]string{"plat-key": iam.ID(), "fin-key": iam.ID()}
 	var mu sync.Mutex
@@ -72,7 +67,32 @@ func TestOctopJiraLive(t *testing.T) {
 	if err := app.RegisterOctopJira(octopOrigin+"/identity", secret); err != nil {
 		t.Fatal(err)
 	}
-	registerJiraFixture(t, &app, jira, secrets)
+	registerOctopFixture(t, &app, jira, secrets, "jira")
+	runOctopAcceptance(t, &app, gateway, checkout, octopOrigin, secret, "test_eac_jira_live.py")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(observed["PLAT"]) != 1 || len(observed["FIN"]) != 1 {
+		t.Fatalf("expected one distinct employee per Jira project: %v", observed)
+	}
+	for subject := range observed["PLAT"] {
+		if observed["FIN"][subject] {
+			t.Fatal("one employee reached both Jira accounts")
+		}
+	}
+}
+
+func reserveOctopOrigin(t *testing.T) string {
+	t.Helper()
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reserved.Close()
+	return "https://" + reserved.Addr().String()
+}
+
+func runOctopAcceptance(t *testing.T, app *App, gateway *httptest.Server, checkout, octopOrigin, secret, filename string) {
+	t.Helper()
 	environment := append(os.Environ(),
 		"OCTOP_EAC_TEST_ORIGIN="+octopOrigin, "OCTOP_EAC_TEST_GATEWAY="+app.Origin,
 		"OCTOP_EAC_TEST_STATUS_SECRET="+secret,
@@ -84,7 +104,11 @@ func TestOctopJiraLive(t *testing.T) {
 	}
 	gateway.Config.Handler = app.Handler(t.TempDir())
 	gateway.StartTLS()
-	app.octopJira.client.Transport = gateway.Client().Transport
+	for _, auth := range []*octopWorkloadAuth{app.octopJira, app.octopOA} {
+		if auth != nil {
+			auth.client.Transport = gateway.Client().Transport
+		}
+	}
 
 	certFile := filepath.Join(t.TempDir(), "localhost.crt")
 	keyFile := filepath.Join(filepath.Dir(certFile), "localhost.key")
@@ -98,7 +122,7 @@ func TestOctopJiraLive(t *testing.T) {
 	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	test := exec.CommandContext(t.Context(), "uv", "run", "--no-sync", "pytest", "-q", "-p", "no:cacheprovider", "tests/integration/test_eac_jira_live.py")
+	test := exec.CommandContext(t.Context(), "uv", "run", "--no-sync", "pytest", "-q", "--tb=short", "--show-capture=no", "-p", "no:cacheprovider", "tests/integration/"+filename)
 	test.Dir = checkout
 	test.Env = append(environment, "OCTOP_EAC_TEST_CERT="+certFile, "OCTOP_EAC_TEST_KEY="+keyFile)
 	output, err := test.CombinedOutput()
@@ -106,21 +130,12 @@ func TestOctopJiraLive(t *testing.T) {
 		t.Fatalf("Octop acceptance failed: %v\n%s", err, output)
 	}
 	t.Logf("Octop acceptance: %s", output)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(observed["PLAT"]) != 1 || len(observed["FIN"]) != 1 {
-		t.Fatalf("expected one distinct employee per Jira project: %v", observed)
-	}
-	for subject := range observed["PLAT"] {
-		if observed["FIN"][subject] {
-			t.Fatal("one employee reached both Jira accounts")
-		}
-	}
 }
 
-func registerJiraFixture(t *testing.T, app *App, upstream *httptest.Server, secrets map[string]string) {
+func registerOctopFixture(t *testing.T, app *App, upstream *httptest.Server, secrets map[string]string, service string) {
 	t.Helper()
-	config, err := os.ReadFile("../../examples/jira/octop-connectors.json")
+	dir := "../../examples/" + service + "/"
+	config, err := os.ReadFile(dir + "octop-connectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,25 +143,34 @@ func registerJiraFixture(t *testing.T, app *App, upstream *httptest.Server, secr
 	if err := app.RegisterREST(string(config), string(vault)); err != nil {
 		t.Fatal(err)
 	}
-	for _, account := range app.rest["jira"].members {
+	for _, account := range app.rest[service].members {
 		account.Endpoint, account.backend.client = upstream.URL, upstream.Client()
 	}
 	version := 0
 	command := func(role string, c Command) M {
 		t.Helper()
-		c.Version, c.Reason = version, "isolated Jira acceptance"
-		out, err := app.change(t.Context(), Actor{role, role}, c)
+		c.Version, c.Reason = version, "isolated Octop acceptance"
+		actor := Actor{role, role}
+		if err := app.checkWriteSupport(t.Context(), actor, c); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		out, err := app.change(t.Context(), actor, c)
 		if err != nil {
 			t.Fatalf("%s: %v", c.Action, err)
 		}
 		version++
 		return out
 	}
-	command("author", Command{Action: "system", System: System{Code: "jira", Name: "Jira", Owner: "ops", Category: "tickets", Zone: "desk", Environment: "test"}})
-	data, err := os.ReadFile("../../examples/jira/octop-manifests.json")
+	command("author", Command{Action: "system", System: System{Code: service, Name: service, Owner: "ops", Category: "tickets", Zone: "desk", Environment: "test"}})
+	if service == "oa" {
+		id := command("author", Command{Action: "policyDraft", Policy: Policy{Environment: "test", Organization: "oa-corp", MaxRisk: "R2"}})["id"].(string)
+		command("reviewer", Command{Action: "policyApprove", ID: id})
+		command("operator", Command{Action: "policyActivate", ID: id})
+	}
+	data, err := os.ReadFile(dir + "octop-manifests.json")
 	var manifests []Manifest
 	if err != nil || json.Unmarshal(data, &manifests) != nil || len(manifests) != 2 {
-		t.Fatal("invalid Jira examples")
+		t.Fatalf("invalid %s examples", service)
 	}
 	for _, manifest := range manifests {
 		id := command("author", Command{Action: "candidate", Manifest: manifest})["id"].(string)

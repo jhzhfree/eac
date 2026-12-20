@@ -20,8 +20,9 @@ import (
 type Actor struct{ ID, Role string }
 type System struct{ Code, Name, Owner, Category, Environment, Zone string }
 type Device struct {
-	RequireProof                                               bool  `json:",omitempty"`
-	OctopEmployeeID                                            int64 `json:"octopEmployeeId,omitempty"`
+	RequireProof                                               bool   `json:",omitempty"`
+	OctopEmployeeID                                            int64  `json:"octopEmployeeId,omitempty"`
+	OctopService                                               string `json:"octopService,omitempty"`
 	Agent, App, Platform, Organization, Owner, Client, Subject string
 	Credential                                                 iam.Credential
 }
@@ -110,7 +111,7 @@ type App struct {
 	providerTransport                               http.RoundTripper
 	StorageKey                                      string
 	auth                                            auth
-	octopJira                                       *octopJiraAuth
+	octopJira, octopOA                              *octopWorkloadAuth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client
@@ -148,6 +149,12 @@ func valid(ss ...string) bool {
 func (m Manifest) key() string { return m.Service + "/" + m.Tool }
 func (d Device) ready() bool {
 	return d.OctopEmployeeID > 0 || d.Credential.PublicKey != "" && d.Credential.Challenge == "" && d.Credential.KeyHash != ""
+}
+func (d Device) octopService() string {
+	if d.OctopService == "" {
+		return "jira"
+	}
+	return d.OctopService
 }
 func (s State) route(key, instance string) string {
 	if rev := s.Canaries[key][instance]; rev != "" {
@@ -439,13 +446,17 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 			}
 		}
 		if x.OctopEmployeeID != 0 {
-			if a.octopJira == nil || x.OctopEmployeeID < 1 || x.Platform != "octop" || x.RequireProof ||
+			auth := a.octopAuth(x.octopService())
+			if auth == nil || x.OctopEmployeeID < 1 || x.Platform != "octop" || x.RequireProof != auth.proofRequired ||
 				!octopClient.MatchString(x.Client) || x.Subject != x.Client {
 				return nil, invalid
 			}
 			x.Credential = iam.Credential{}
 			s.Devices[id] = x
 			return out, nil
+		}
+		if x.OctopService != "" {
+			return nil, invalid
 		}
 		var invite string
 		x.Credential, invite = iam.Invite(now)

@@ -508,12 +508,12 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	}
 	service := r.PathValue("service")
 	var p Identity
-	if a.octopJira != nil && r.Pattern == "POST /mcp/{service}" && service == "jira" {
-		if r.URL.EscapedPath() != octopJiraPath || r.URL.RawQuery != "" {
+	if auth := a.octopAuth(service); auth != nil && r.Pattern == "POST /mcp/{service}" {
+		if r.URL.EscapedPath() != auth.path || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			fail(w, invalid)
 			return
 		}
-		p, e = a.octopJira.identify(r, s)
+		p, e = auth.identify(a, r, s, service)
 	} else {
 		p, e = a.identify(r, s)
 	}
@@ -647,7 +647,9 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["result"] = result
 		}
 	case "tools/list":
-		if octop {
+		if octop && service == "oa" {
+			reply["result"] = M{"tools": a.octopOATools(s, p)}
+		} else if octop {
 			reply["result"] = M{"tools": a.octopJiraTools(s, p)}
 		} else {
 			reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
@@ -659,6 +661,10 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		}
 		if json.Unmarshal(m.Params, &params) != nil || !valid(params.Name) {
 			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
+			break
+		}
+		if octop && service == "oa" {
+			reply["result"] = a.callOctopOA(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
 		if octop {

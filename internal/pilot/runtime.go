@@ -15,11 +15,22 @@ import (
 type Identity struct {
 	ID, Delegate, Stamp string
 	Until               int64
+	OctopGeneration     string `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
 	d := s.Devices[p.ID]
 	return p.Until > time.Now().Unix() && d.ready() && !s.Blocked["device/"+p.ID] && p.Stamp == digest(d)
+}
+
+func (p Identity) subject(d Device) string {
+	if d.OctopEmployeeID > 0 {
+		return "octop-employee-" + strconv.FormatInt(d.OctopEmployeeID, 10)
+	}
+	if p.Delegate != "" {
+		return p.Delegate
+	}
+	return p.ID
 }
 
 type Result struct {
@@ -59,12 +70,6 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		return out, e
 	}
 	d := s.Devices[p.ID]
-	who := p.ID
-	if d.OctopEmployeeID > 0 {
-		who = "octop-employee-" + strconv.FormatInt(d.OctopEmployeeID, 10)
-	} else if p.Delegate != "" {
-		who = p.Delegate
-	}
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
 	if r.Contract != nil || r.MCP != nil {
 		hash = digest([]any{hash, in.args})
@@ -99,7 +104,7 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 		return out, nil
 	}
 	out.Status = "DENIED"
-	e = a.dispatch(ctx, p, key, gid, g, r, who, in, &out, 0, s.PolicyID)
+	e = a.dispatch(ctx, p, key, gid, g, r, p.subject(d), in, &out, 0, s.PolicyID)
 	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	info["status"] = out.Status
@@ -162,7 +167,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		return a.stillAllowed(c, p, r, gid, policy)
 	}
 	if r.Contract != nil {
-		if r.Operation == "submit" && (fence == 0 || !check(ctx)) {
+		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !check(ctx)) {
 			return denied
 		}
 		rows, receipt, e := a.routeREST(ctx, s, r, g.Account, who, out.ID, in.args, "invoke", check)
@@ -263,26 +268,26 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 	if err != nil {
 		return Result{}, unavailable
 	}
-	r, _, g, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
+	r, current, g, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
 	old := s.Grants[gid]
+	d := s.Devices[p.ID]
 	if !ok || r.ID != rev || !p.valid(s) || old.Delegate != p.Delegate || old.Account != g.Account || !a.current(&s, r) {
+		return Result{}, denied
+	}
+	if d.OctopEmployeeID > 0 && d.octopService() == "oa" && (key != "oa/"+oaSubmitTool || gid != current) {
 		return Result{}, denied
 	}
 	if x.Status == "UNKNOWN" && r.MCP == nil && r.Operation != "list" {
 		if e := a.quota(ctx, p.ID, key); e != nil {
 			return Result{}, e
 		}
-		who := p.ID
-		if p.Delegate != "" {
-			who = p.Delegate
-		}
-		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, who, id, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
+		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, p.subject(d), id, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
 		if e == nil {
-			x.Receipt = receipt
-			x.Status = "SUCCESS"
-			_, e = a.DB.Exec(ctx, `WITH changed AS(UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint) FROM changed`, x.Receipt, id, p.ID)
-			if e != nil {
+			if _, e = a.DB.Exec(ctx, `WITH changed AS(UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
+ INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint) FROM changed`, receipt, id, p.ID); e != nil {
+				return Result{}, unavailable
+			}
+			if a.DB.QueryRow(ctx, "SELECT status,coalesce(receipt,0) FROM calls WHERE id=$1", id).Scan(&x.Status, &x.Receipt) != nil {
 				return Result{}, unavailable
 			}
 		}
