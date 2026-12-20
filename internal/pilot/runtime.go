@@ -13,14 +13,16 @@ import (
 )
 
 type Identity struct {
-	ID, Delegate, Stamp string
-	Until               int64
-	OctopGeneration     string `json:",omitempty"`
-	QwenPawGeneration   string `json:",omitempty"`
-	QwenPawProof        bool   `json:",omitempty"`
-	QwenPawDeliveryRun  string `json:",omitempty"`
-	QwenPawProject      string `json:",omitempty"`
-	QwenPawSource       bool   `json:",omitempty"`
+	ID, Delegate, Stamp   string
+	Until                 int64
+	OctopGeneration       string `json:",omitempty"`
+	QwenPawGeneration     string `json:",omitempty"`
+	QwenPawProof          bool   `json:",omitempty"`
+	QwenPawDeliveryRun    string `json:",omitempty"`
+	QwenPawProject        string `json:",omitempty"`
+	QwenPawSource         bool   `json:",omitempty"`
+	QwenPawObserve        bool   `json:",omitempty"`
+	QwenPawLegacyPipeline string `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
@@ -79,6 +81,9 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	var e error
 	r, gid, g, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
 	if !ok || !p.valid(s) || !a.current(&s, r) {
+		return out, denied
+	}
+	if p.QwenPawObserve && r.Operation != "list" {
 		return out, denied
 	}
 	if !r.accepts(in) || (r.Contract != nil || r.MCP != nil) && r.Operation != "submit" && ctx.Value(asyncKey{}) == true {
@@ -189,7 +194,7 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 				return false
 			}
 		}
-		return a.stillAllowed(c, p, r, gid, policy)
+		return a.stillAllowed(c, p, r, gid, policy) && a.qwenPawOAWriteActive(c, p, d, r) == nil
 	}
 	if r.Contract != nil {
 		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !gitLabDeliverySystem(r.System) && !check(ctx)) {

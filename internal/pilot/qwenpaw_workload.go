@@ -87,15 +87,17 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 		return Identity{}, err
 	}
 	var claims struct {
-		ClientID     string                `json:"client_id"`
-		Instance     string                `json:"qwenpaw_instance_id"`
-		SubjectType  string                `json:"subject_type"`
-		Scope        string                `json:"scope"`
-		Generation   string                `json:"workload_generation"`
-		DeliveryRun  string                `json:"qwenpaw_delivery_run"`
-		Project      string                `json:"qwenpaw_delivery_project"`
-		Source       bool                  `json:"qwenpaw_delivery_source"`
-		Confirmation *struct{ Jkt string } `json:"cnf"`
+		ClientID       string                `json:"client_id"`
+		Instance       string                `json:"qwenpaw_instance_id"`
+		SubjectType    string                `json:"subject_type"`
+		Scope          string                `json:"scope"`
+		Generation     string                `json:"workload_generation"`
+		DeliveryRun    string                `json:"qwenpaw_delivery_run"`
+		Project        string                `json:"qwenpaw_delivery_project"`
+		Source         bool                  `json:"qwenpaw_delivery_source"`
+		Observe        bool                  `json:"qwenpaw_delivery_observe"`
+		LegacyPipeline string                `json:"qwenpaw_legacy_pipeline"`
+		Confirmation   *struct{ Jkt string } `json:"cnf"`
 	}
 	if verified.Claims(&claims) != nil || claims.ClientID != verified.Subject || !valid(claims.Instance) ||
 		claims.SubjectType != "workload" || claims.Scope != "mcp:access" || (claims.Confirmation != nil) != proof ||
@@ -104,10 +106,11 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 	}
 	if gitLabDeliverySystem(service) {
 		if !qwenPawUser.MatchString(claims.DeliveryRun) || !gitlab.ValidID(claims.Project) ||
-			claims.Source && service != gitLabChangeSystem {
+			claims.Source && (service != gitLabChangeSystem || claims.Observe) ||
+			claims.LegacyPipeline != "" && (service != gitLabTestSystem || !claims.Observe || !gitlab.ValidID(claims.LegacyPipeline)) {
 			return Identity{}, unauthorized
 		}
-	} else if claims.DeliveryRun != "" || claims.Project != "" || claims.Source {
+	} else if claims.DeliveryRun != "" || claims.Project != "" || claims.Source || claims.Observe || claims.LegacyPipeline != "" {
 		return Identity{}, unauthorized
 	}
 	for id, d := range s.Devices {
@@ -125,9 +128,10 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 			ID: id, Stamp: digest(d), Until: verified.Expiry.Unix(),
 			QwenPawGeneration: claims.Generation, QwenPawProof: proof,
 			QwenPawDeliveryRun: claims.DeliveryRun, QwenPawProject: claims.Project,
-			QwenPawSource: claims.Source,
+			QwenPawSource:  claims.Source,
+			QwenPawObserve: claims.Observe, QwenPawLegacyPipeline: claims.LegacyPipeline,
 		}
-		if err := o.checkPolicy(r.Context(), d.Client, claims.Generation, p.deliveryScope(service)); err != nil {
+		if err := o.checkPolicy(r.Context(), d.Client, claims.Generation, p.deliveryScope(service, o.audience)); err != nil {
 			return Identity{}, err
 		}
 		return p, nil
@@ -149,14 +153,31 @@ func (a *App) qwenPawActive(ctx context.Context, p Identity, d Device, r Release
 	if auth == nil || r.Operation != "list" && (!isEmployeeApproval(r) || !p.QwenPawProof || !d.RequireProof) {
 		return denied
 	}
-	return auth.checkPolicy(ctx, d.Client, p.QwenPawGeneration, p.deliveryScope(r.Service))
+	return auth.checkPolicy(ctx, d.Client, p.QwenPawGeneration, p.deliveryScope(r.Service, auth.audience))
 }
 
-func (p Identity) deliveryScope(service string) url.Values {
+func (a *App) qwenPawOAWriteActive(ctx context.Context, p Identity, d Device, r Release) error {
+	if d.QwenPawEmployeeID == "" || !isOAProcessing(r) {
+		return nil
+	}
+	auth := a.qwenPawAuth(r.Service)
+	if auth == nil {
+		return denied
+	}
+	return auth.checkPolicy(ctx, d.Client, p.QwenPawGeneration, url.Values{"oa_execution_endpoint": {auth.audience}})
+}
+
+func (p Identity) deliveryScope(service, endpoint string) url.Values {
 	if p.QwenPawDeliveryRun == "" {
 		return nil
 	}
-	q := url.Values{"delivery_run": {p.QwenPawDeliveryRun}, "gitlab_project": {p.QwenPawProject}}
+	q := url.Values{"delivery_run": {p.QwenPawDeliveryRun}, "gitlab_project": {p.QwenPawProject}, "gitlab_endpoint": {endpoint}}
+	if p.QwenPawObserve {
+		q.Set("gitlab_observe", "true")
+	}
+	if p.QwenPawLegacyPipeline != "" {
+		q.Set("gitlab_legacy_pipeline", p.QwenPawLegacyPipeline)
+	}
 	if service == gitLabChangeSystem {
 		q.Set("gitlab_change", "true")
 		if p.QwenPawSource {

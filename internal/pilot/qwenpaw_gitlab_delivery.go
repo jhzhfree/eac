@@ -1,6 +1,7 @@
 package pilot
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -56,6 +57,28 @@ func (a *App) callGitLabTestDelivery(w http.ResponseWriter, req *http.Request, s
 	if p.QwenPawDeliveryRun == "" || !p.QwenPawProof {
 		return fail("ASSET_UNAVAILABLE")
 	}
+	if p.QwenPawObserve && tool == gitLabTestStartTool {
+		return fail("ASSET_UNAVAILABLE")
+	}
+	if p.QwenPawLegacyPipeline != "" {
+		if tool != gitLabTestStatusTool {
+			return fail("ASSET_UNAVAILABLE")
+		}
+		var query struct {
+			Asset  string `json:"asset_id"`
+			Run    string `json:"run_id"`
+			Branch string `json:"branch"`
+			Commit string `json:"commit"`
+		}
+		if !contract.Unique(raw, false) || decode(bytes.NewReader(raw), &query) != nil ||
+			!gitlab.ValidTestBranch(query.Branch) || !gitlab.ValidCommit(query.Commit) {
+			return fail("INVALID_ARGUMENT")
+		}
+		if query.Asset != p.QwenPawProject || query.Run != p.QwenPawDeliveryRun {
+			return fail("ASSET_UNAVAILABLE")
+		}
+		return a.gitLabTestPipelineResult(w, req, s, p, p.QwenPawLegacyPipeline, query.Branch, query.Commit)
+	}
 	ctx := req.Context()
 	start, _, grant, ok := s.permit(p.ID, gitLabTestSystem+"/"+gitLabTestStartTool, "invoke", "", time.Now().Unix())
 	if !ok || !isGitLabTestPipelineStart(start) || !a.current(&s, start) || a.project(s, start, grant.Account) != p.QwenPawProject {
@@ -93,12 +116,16 @@ func (a *App) callGitLabTestDelivery(w http.ResponseWriter, req *http.Request, s
 	if out.Status != "SUCCESS" || out.ReceiptID < 1 {
 		return fail("GITLAB_PIPELINE_NOT_STARTED")
 	}
+	return a.gitLabTestPipelineResult(w, req, s, p, strconv.FormatInt(out.ReceiptID, 10), branch, commit)
+}
+
+func (a *App) gitLabTestPipelineResult(w http.ResponseWriter, req *http.Request, s State, p Identity, pipelineID, branch, commit string) M {
+	fail := a.gitLabToolFailure(w, req, p)
 	read, _, readGrant, ok := s.permit(p.ID, gitLabTestSystem+"/"+gitLabTestStatusTool, "invoke", "", time.Now().Unix())
 	if !ok || !isGitLabTestPipelineRead(read) || a.project(s, read, readGrant.Account) != p.QwenPawProject {
 		return fail("ASSET_UNAVAILABLE")
 	}
-	pipelineID := strconv.FormatInt(out.ReceiptID, 10)
-	result, err := a.callSnapshot(ctx, s, p, read.key(), Input{args: M{
+	result, err := a.callSnapshot(req.Context(), s, p, read.key(), Input{args: M{
 		"asset_id": p.QwenPawProject, "pipeline_id": pipelineID, "branch": branch, "commit": commit,
 	}})
 	if err != nil {

@@ -155,6 +155,11 @@ func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, 
 			// One application per work order version in this employee's approved binding.
 			// The ledger compares the full payload on retries, including the action and comment.
 			in.Key = oaApplicationKey(project, args.Order, args.Version, args.Previous)
+			if name == oaSubmitTool || name == oaWithdrawTool || name == oaReconcileTool {
+				if err = a.qwenPawOAWriteActive(ctx, p, s.Devices[p.ID], r); err != nil {
+					return failure(oaFailureCode(err))
+				}
+			}
 			if name == oaSubmitTool {
 				if args.Previous != "" {
 					err = a.verifyOAReapplication(ctx, s, p, r, args)

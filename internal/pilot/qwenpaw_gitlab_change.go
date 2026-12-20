@@ -62,6 +62,9 @@ func (a *App) callGitLabChange(w http.ResponseWriter, req *http.Request, s State
 	if p.QwenPawDeliveryRun == "" || !p.QwenPawProof || p.QwenPawSource != (tool == gitLabChangeSourceTool) {
 		return fail("ASSET_UNAVAILABLE")
 	}
+	if p.QwenPawObserve && tool != gitLabChangeApprovalTool {
+		return fail("ASSET_UNAVAILABLE")
+	}
 	var name string
 	switch tool {
 	case gitLabChangeSourceTool:

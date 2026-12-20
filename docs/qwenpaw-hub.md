@@ -136,6 +136,12 @@ EAC 按工具订阅选择项目账号，适配器再次核对业务凭据与项�
 
 EAC 为同一任务保存一个审批记录。触发回包丢失时按原调用编号对应的流水线名称、项目、分支和 SHA 核对回执，执行请求保持单次派发。任务群可以看到等待对账、失败原因及制品下载入口。生产发布使用 QwenPaw 的发布审批。
 
+## 切换与回执查询
+
+先升级 EAC，再启用 Hub 的 `gateway_cutover`。EAC 的工作负载校验携带当前服务地址，Hub 根据员工、任务及当前路由区分写入授权与回执查询授权。回退时使用同一台账，EAC 在 OA 申请入队与外部派发前复核执行路由，GitLab 派发复核原任务、项目、岗位及执行路由。
+
+旧网关已返回流水线编号的任务可以使用 EAC 继续读取 GitLab。Hub 将该编号绑定在只读持钥凭证内，EAC 核对员工的工具订阅及项目授权，再按指定流水线、隔离分支和提交 SHA 查询原作业。只读凭证禁止提交代码、启动流水线与读取用于编写变更的源码。旧网关回执未核实时，继续查询原台账。[Hub 切换与回退步骤](https://github.com/jhzhfree/QwenPaw/blob/feature/qwenpaw-eac-integration/HUB_EAC_zh.md#切换与回退)
+
 ## 隔离联调
 
 准备一次性 PostgreSQL、Redis 和已安装测试依赖的 QwenPaw 检出。设置 `EAC_TEST_DATABASE`、`EAC_TEST_REDIS` 和 `EAC_TEST_QWENPAW_CHECKOUT`。可用 `EAC_TEST_QWENPAW_PYTHON` 指定 Python，默认使用检出的 `.venv/bin/python`。
@@ -147,3 +153,5 @@ go test -count=1 -v ./internal/pilot -run '^TestQwenPawLive$'
 验收启用真实 Hub、EAC、Jira 与 GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、Jira 时间筛选和分页上限、GitLab 项目发现、跨项目拒绝、异常搜索结果、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式覆盖 EAC 代码提交、文件版本变化、同一提交的测试审批、提交和测试回包丢失后对账、测试失败与任务群岗位撤销。
 
 两种模式都核对 Jira 书签和 GitLab 收藏可从 Hub 本地引用导入。审批模式同时检查撤回与派发互斥、对账请求去重、时间线只返回公开字段，以及 OA 确认未执行后的新审批。
+
+审批模式还读取一笔无 EAC 审批的原网关流水线回执，并验证同一只读凭证发起流水线时被拒绝。
