@@ -311,7 +311,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 			return Result{}, e
 		}
 		var args M
-		if gitLabDeliverySystem(r.System) {
+		if gitLabDeliverySystem(r.System) || isOAProcessing(r) {
 			var sealed []byte
 			var job envelope
 			if a.DB.QueryRow(ctx, "SELECT sealed FROM calls WHERE id=$1 AND instance=$2", id, p.ID).Scan(&sealed) != nil ||
@@ -321,9 +321,8 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 			args = job.Arguments
 		}
 		receipt, e := a.lookupReceipt(ctx, s, r, g.Account, p.subject(d), id, args, func(c context.Context) bool { return a.stillAllowed(c, p, r, gid, s.PolicyID) })
-		if e == nil {
-			if _, e = a.DB.Exec(ctx, `WITH changed AS(UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint) FROM changed`, receipt, id, p.ID); e != nil {
+		if state := receiptResolution(d, r, e); state != "" {
+			if _, e = a.recordReconciliation(ctx, id, p.ID, state, receipt); e != nil {
 				return Result{}, unavailable
 			}
 			if a.DB.QueryRow(ctx, "SELECT status,coalesce(receipt,0) FROM calls WHERE id=$1", id).Scan(&x.Status, &x.Receipt) != nil {

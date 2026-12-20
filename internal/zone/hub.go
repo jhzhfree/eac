@@ -56,6 +56,7 @@ type Result struct {
 	CredentialVersion int              `json:"credentialVersion,omitempty"`
 	ReceiptID         int64            `json:"receiptId,omitempty"`
 	SourceChanged     bool             `json:"sourceChanged,omitempty"`
+	ReceiptNotApplied bool             `json:"receiptNotApplied,omitempty"`
 }
 type receipt struct {
 	Result

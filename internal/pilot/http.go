@@ -184,7 +184,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		write(w, 200, alerts)
 	case "/admin/v1/jobs":
-		rows, e := a.jobs(ctx, u)
+		rows, e := a.jobs(ctx, u, r.URL.Query().Get("oa_reconciliation") == "requested")
 		if e != nil {
 			reject(unavailable)
 			return

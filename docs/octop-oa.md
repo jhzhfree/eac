@@ -63,6 +63,8 @@ Octop 根据当前聊天的员工和私人专家申请受众为 EAC `/mcp/oa` �
 
 写入请求中的 `Idempotency-Key` 与 `X-EAC-Request-Id` 都等于 `invocation_id`。适配器应持久化原请求和回执，原内容重试返回同一回执，内容冲突或工单版本变化时拒绝变更。权限拒绝返回 HTTP 403。直接写入的成功响应和回执查询响应均使用同一回执结构。
 
+QwenPaw 的 OA 对账还接受经适配器事务台账确认的未执行结论。只有能证明该请求未提交且其写入键已经终结时，`GET /receipts/{invocationId}` 才返回 HTTP 200 和 JSON 字段 `requestId`、`subject`、`project`、`orderId`、`outcome: "NOT_APPLIED"`，省略 `receiptId`。适配器应持久化此结论，后续同一请求键的写入必须被拒绝。查无记录、超时及身份或工单不匹配会保留结果未知状态。
+
 ## 隔离验收
 
 准备一次性 PostgreSQL、Redis 和已装测试依赖的 Octop 检出，设置 `EAC_TEST_DATABASE`、`EAC_TEST_REDIS`、`EAC_TEST_OCTOP_CHECKOUT`，在 EAC 根目录执行。

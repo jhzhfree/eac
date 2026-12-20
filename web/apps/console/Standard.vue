@@ -32,6 +32,7 @@ type Job = {
   receiptAttempts?: number;
   receiptNext?: string | null;
   receiptLease?: string | null;
+  reconciliationRequestedAt?: string;
   status: string;
 };
 type Entry = {
@@ -46,6 +47,7 @@ const jobs = ref<Job[]>([]),
   alerts = ref<Record<string, number>>({});
 const busy = ref(false),
   pending = ref(false),
+  employeeReconciliation = ref(false),
   message = ref(""),
   output = ref<unknown>(),
   pageIndex = ref(0);
@@ -140,6 +142,8 @@ const visible = computed(() =>
   jobs.value.filter(
     (j) =>
       (!pending.value || j.status === "PENDING_APPROVAL") &&
+      (!employeeReconciliation.value ||
+        (j.status === "UNKNOWN" && j.reconciliationRequestedAt)) &&
       [j.id, j.instance, j.tool, String(j.receipt)]
         .join(" ")
         .includes(query.value),
@@ -219,7 +223,9 @@ async function load() {
     if (active && Array.isArray(health)) leaseRows.value = health;
   }
   if (props.page === "审批与任务") {
-    const rows = await props.api("/admin/v1/jobs");
+    const rows = await props.api(employeeReconciliation.value
+      ? "/admin/v1/jobs?oa_reconciliation=requested"
+      : "/admin/v1/jobs");
     if (active && Array.isArray(rows)) jobs.value = rows;
   }
 }
@@ -376,7 +382,13 @@ function tools(mode: string) {
       />
       <label
         ><input type="checkbox" v-model="pending" />{{ t("仅看待审批") }}</label
-      ><button :disabled="busy">{{ t("刷新") }}</button>
+      >
+      <label>
+        <input type="checkbox" v-model="employeeReconciliation" :disabled="busy"
+          @change="pending = false; perform(load)" />
+        {{ t("仅看员工发起的待对账任务") }}
+      </label>
+      <button :disabled="busy">{{ t("刷新") }}</button>
     </form>
     <p v-if="!visible.length && !busy">{{ t("没有任务") }}</p>
     <article v-for="j in visible" :key="j.id">
@@ -389,6 +401,10 @@ function tools(mode: string) {
       <p>
         {{ t("目标范围") }} {{ j.project }} / {{ j.account }} ·
         {{ t("业务回执") }} {{ j.receipt || "—" }}
+      </p>
+      <p v-if="j.reconciliationRequestedAt">
+        {{ t("员工请求对账时间") }}
+        {{ new Date(j.reconciliationRequestedAt).toLocaleString() }}
       </p>
       <p v-if="j.status === 'UNKNOWN' && j.receiptAttempts !== undefined">
         {{ t("联邦回执查询次数") }} {{ j.receiptAttempts }} ·

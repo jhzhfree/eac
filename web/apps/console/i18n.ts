@@ -327,6 +327,8 @@ const labels: Record<string, string> = {
     "Automatic checks paused. Verify the receipt manually.",
   核对回执: "Reconcile",
   没有任务: "No jobs",
+  仅看员工发起的待对账任务: "Employee reconciliation requests only",
+  员工请求对账时间: "Employee requested reconciliation at",
   提交决定后仍会重新核验权限: "Authorization is checked again before execution",
   "任务已过期，请刷新": "Expired. Refresh the list.",
   仅看待审批: "Pending only",

@@ -323,6 +323,15 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 	if e != nil || len(data) > limit || !contract.Unique(data, false) || json.Unmarshal(data, &raw) != nil {
 		return nil, 0, downstream
 	}
+	if row, ok := raw.(map[string]any); lookup && isOAProcessing(r) && ok && row["outcome"] == "NOT_APPLIED" {
+		order, _ := args["work_order_id"].(string)
+		if _, hasReceipt := row[p.Scope.ReceiptID]; hasReceipt || !oaOrder.MatchString(order) ||
+			row["orderId"] != order || row[p.Scope.Subject] != who || row[p.Scope.Project] != p.Project ||
+			row[p.Scope.RequestID] != id {
+			return nil, 0, downstream
+		}
+		return nil, 0, oaReceiptNotApplied
+	}
 	rows, receipt, e := s.Project(raw, who, p.Project, id, p.Scope)
 	if e != nil {
 		return nil, 0, downstream

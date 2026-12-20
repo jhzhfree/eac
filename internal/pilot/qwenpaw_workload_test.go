@@ -91,7 +91,7 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 		lookups int
 	}
 	orders := map[string]*order{}
-	for _, key := range []string{"PLAT-42", "PLAT-43", "PLAT-44", "PLAT-45", "FIN-42"} {
+	for _, key := range []string{"PLAT-42", "PLAT-43", "PLAT-44", "PLAT-45", "PLAT-46", "PLAT-47", "FIN-42"} {
 		orders[key] = &order{version: 3, status: "PENDING"}
 	}
 	receipts := map[string]M{}
@@ -145,6 +145,14 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 				}
 				key := receipt["orderId"].(string)
 				orders[key].lookups++
+				if key == "PLAT-47" && orders[key].lookups == 1 {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if key == "PLAT-47" && orders[key].lookups == 2 {
+					receipt = maps.Clone(receipt)
+					receipt["orderId"] = "PLAT-46"
+				}
 				if key == "PLAT-43" && orders[key].lookups == 1 {
 					receipt = maps.Clone(receipt)
 					receipt["requestId"] = iam.ID()
@@ -165,6 +173,10 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 				}
 				if processing && r.Method == http.MethodPost && r.URL.Path == "/work-orders/"+key+"/decisions" && r.Header.Get("Idempotency-Key") == id {
 					job.posts++
+					if receipts[id]["outcome"] == "NOT_APPLIED" {
+						w.WriteHeader(http.StatusConflict)
+						return
+					}
 					var reviewer string
 					if db.QueryRow(r.Context(), "SELECT reviewer FROM calls WHERE id=$1 AND status='DISPATCHING'", id).Scan(&reviewer) != nil || reviewer != "reviewer" {
 						t.Error("an OA write bypassed the reviewer")
@@ -179,6 +191,13 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 					if decode(r.Body, &body) != nil || body.Version != job.version || job.status != "PENDING" || body.Comment == "" {
 						w.WriteHeader(http.StatusConflict)
 						return
+					}
+					if key == "PLAT-47" && job.posts == 1 {
+						receipts[id] = M{
+							"requestId": id, "orderId": key, "subject": subject, "project": project,
+							"outcome": "NOT_APPLIED",
+						}
+						panic(http.ErrAbortHandler) // The simulated adapter can later prove this write never applied.
 					}
 					switch body.Action {
 					case "COMPLETE":
@@ -238,10 +257,14 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 	}
 	for key, job := range orders {
 		want := 0
-		if processing && (key == "PLAT-42" || key == "PLAT-43" || key == "PLAT-45") {
+		if processing && (key == "PLAT-42" || key == "PLAT-43" || key == "PLAT-45" || key == "PLAT-46" || key == "PLAT-47") {
 			want = 1
 		}
-		if job.posts != want || job.version != 3+int64(want) {
+		attempts := want
+		if processing && key == "PLAT-47" {
+			attempts++
+		}
+		if job.posts != attempts || job.version != 3+int64(want) {
 			t.Errorf("%s: observed %d POSTs and version %d", key, job.posts, job.version)
 		}
 	}

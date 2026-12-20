@@ -30,6 +30,7 @@ const StandardSchema = brokerSchema + leaseSchema + `CREATE TABLE IF NOT EXISTS 
  ADD COLUMN IF NOT EXISTS receipt_next timestamptz,
  ADD COLUMN IF NOT EXISTS receipt_lease timestamptz,
  ADD COLUMN IF NOT EXISTS receipt_attempts integer NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS oa_reconciliation_requested_at timestamptz,
  ADD COLUMN IF NOT EXISTS sealed bytea,
  ADD COLUMN IF NOT EXISTS expires timestamptz,
  ADD COLUMN IF NOT EXISTS due timestamptz,
@@ -152,31 +153,39 @@ var approvalMissing = errors.New("APPROVAL_NOT_FOUND")
 
 // Match the original payload and grant before reading or reconciling a request.
 func (a *App) workloadApprovalStatus(ctx context.Context, s State, p Identity, r Release, in Input) (Result, error) {
+	id, err := a.workloadApprovalID(ctx, s, p, r, in)
+	if err != nil {
+		return Result{}, err
+	}
+	return a.status(ctx, p, id)
+}
+
+func (a *App) workloadApprovalID(ctx context.Context, s State, p Identity, r Release, in Input) (string, error) {
 	_, grant, g, ok := s.permit(p.ID, r.key(), "invoke", "", time.Now().Unix())
 	if !ok {
-		return Result{}, denied
+		return "", denied
 	}
 	if !r.accepts(in) {
-		return Result{}, invalid
+		return "", invalid
 	}
 	if err := a.quota(ctx, p.ID, r.key()); err != nil {
-		return Result{}, err
+		return "", err
 	}
 	var id, hash, savedGrant string
 	err := a.DB.QueryRow(ctx, "SELECT id,digest,grant_id FROM calls WHERE instance=$1 AND tool=$2 AND request_key=$3", p.ID, r.key(), in.Key).Scan(&id, &hash, &savedGrant)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, approvalMissing
+		return "", approvalMissing
 	}
 	if err != nil {
-		return Result{}, unavailable
+		return "", unavailable
 	}
 	if savedGrant != grant {
-		return Result{}, denied
+		return "", denied
 	}
 	if hash != callDigest(p, g, r, in) {
-		return Result{}, mismatch
+		return "", mismatch
 	}
-	return a.status(ctx, p, id)
+	return id, nil
 }
 
 type decision struct{ ID, Digest, Action, Reason string }
@@ -238,8 +247,10 @@ func (a *App) decide(ctx context.Context, u Actor, c decision) error {
 	}
 	return nil
 }
-func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
-	rows, e := a.DB.Query(ctx, `SELECT id,status,digest,sealed,expires,coalesce(receipt,0),started,receipt_attempts,receipt_next,receipt_lease FROM calls WHERE sealed IS NOT NULL ORDER BY (status='PENDING_APPROVAL') DESC, started DESC LIMIT 200`)
+func (a *App) jobs(ctx context.Context, u Actor, reconciliationRequested bool) ([]M, error) {
+	rows, e := a.DB.Query(ctx, `SELECT id,status,digest,sealed,expires,coalesce(receipt,0),started,receipt_attempts,receipt_next,receipt_lease,oa_reconciliation_requested_at
+ FROM calls WHERE sealed IS NOT NULL AND (NOT $1 OR (status='UNKNOWN' AND oa_reconciliation_requested_at IS NOT NULL))
+ ORDER BY (status='PENDING_APPROVAL') DESC, started DESC LIMIT 200`, reconciliationRequested)
 	if e != nil {
 		return nil, unavailable
 	}
@@ -251,15 +262,18 @@ func (a *App) jobs(ctx context.Context, u Actor) ([]M, error) {
 		var expiry, started time.Time
 		var receipt int64
 		var attempts int
-		var next, lease *time.Time
+		var next, lease, requested *time.Time
 		var j envelope
-		if rows.Scan(&id, &status, &hash, &blob, &expiry, &receipt, &started, &attempts, &next, &lease) != nil || a.open(id, blob, &j) != nil {
+		if rows.Scan(&id, &status, &hash, &blob, &expiry, &receipt, &started, &attempts, &next, &lease, &requested) != nil || a.open(id, blob, &j) != nil {
 			return nil, unavailable
 		}
 		if a.scope(u) != "" && a.scope(u) != j.System || u.Role == "user" && j.Principal.Delegate != u.ID {
 			continue
 		}
 		m := M{"id": id, "status": status, "digest": hash, "expires": expiry, "started": started, "instance": j.Principal.ID, "delegate": j.Principal.Delegate, "owner": j.Owner, "applicant": j.Applicant, "tool": j.Tool, "revision": j.Release, "account": j.Account, "project": j.Project, "receipt": receipt, "risk": "R2"}
+		if requested != nil {
+			m["reconciliationRequestedAt"] = requested
+		}
 		if status == "UNKNOWN" && (next != nil || attempts > 0) {
 			m["receiptAttempts"] = attempts
 			m["receiptNext"] = next
@@ -332,7 +346,10 @@ func (a *App) work(ctx context.Context) {
 	valid := ok && r.accepts(j.Input) && gid == j.Grant && r.ID == j.Release && a.current(&s, r) && p.valid(s) && s.PolicyID == j.Policy && a.project(s, r, g.Account) == j.Project && g.Account == j.Account && (r.Operation == "list" || reviewer != "" && s.Devices[p.ID].RequireProof)
 	result := Result{ID: id, Status: "DENIED"}
 	if valid {
-		tag, e := a.DB.Exec(ctx, `UPDATE calls SET status='DISPATCHING',due=now()+interval '30 seconds' WHERE id=$1 AND status='LEASED' AND fence=$2 AND expires>now() AND due>now()`, id, fence)
+		const dispatch = `UPDATE calls SET status='DISPATCHING',due=now()+interval '30 seconds'
+ WHERE id=$1 AND status='LEASED' AND fence=$2 AND expires>now() AND due>now()`
+		tag, e := a.DB.Exec(ctx, `WITH started AS (`+dispatch+` RETURNING id,instance)
+ INSERT INTO events(actor,action,target,detail) SELECT instance,'dispatch.started',id,'{}'::jsonb FROM started`, id, fence)
 		if e != nil || tag.RowsAffected() != 1 {
 			return
 		}

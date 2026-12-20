@@ -93,8 +93,15 @@ func (a *App) remoteREST(ctx context.Context, payload restTask, p *restProfile, 
 	}
 	if res.SourceChanged {
 		if mode == "invoke" && isGitLabTestChange(Release{Manifest: payload.Manifest}) &&
-			len(res.Records) == 0 && res.ReceiptID == 0 {
+			len(res.Records) == 0 && res.ReceiptID == 0 && !res.ReceiptNotApplied {
 			return nil, 0, staleSource
+		}
+		return nil, 0, downstream
+	}
+	if res.ReceiptNotApplied {
+		if mode == "receipt" && isOAProcessing(Release{Manifest: payload.Manifest}) &&
+			len(res.Records) == 0 && res.ReceiptID == 0 {
+			return nil, 0, oaReceiptNotApplied
 		}
 		return nil, 0, downstream
 	}
@@ -161,6 +168,9 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 	rows, n, e := a.executeREST(ctx, p, revision, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt", nil)
 	if e == staleSource && t.Operation == "invoke" && isGitLabTestChange(revision) {
 		return zone.Result{SourceChanged: true}, nil
+	}
+	if e == oaReceiptNotApplied && t.Operation == "receipt" && isOAProcessing(revision) {
+		return zone.Result{ReceiptNotApplied: true}, nil
 	}
 	return zone.Result{Records: rows, ReceiptID: n}, e
 }

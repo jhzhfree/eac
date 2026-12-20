@@ -120,7 +120,7 @@ func approvalRun(t *testing.T, target string) {
 		if e != nil || out.Status != "PENDING_APPROVAL" || count.Load() != int32(min(i, 1)) {
 			t.Fatal(out.Status, e)
 		}
-		jobs, e := a.jobs(ctx, Actor{"review", "reviewer"})
+		jobs, e := a.jobs(ctx, Actor{"review", "reviewer"}, false)
 		if e != nil || jobs[0]["arguments"].(M)["code"] != "A" {
 			t.Fatal("approval content")
 		}

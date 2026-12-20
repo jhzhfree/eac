@@ -331,7 +331,7 @@ func testMCPDecisions(t *testing.T, a *App, d Device, grant string, calls *atomi
 		if err != nil || out.Status != "PENDING_APPROVAL" || calls.Load() != before {
 			t.Fatal("pending", out, err)
 		}
-		jobs, err := a.jobs(ctx, Actor{"review", "reviewer"})
+		jobs, err := a.jobs(ctx, Actor{"review", "reviewer"}, false)
 		if err != nil || len(jobs) == 0 || jobs[0]["arguments"].(M)["code"] != tc.code {
 			t.Fatal("approval view", err)
 		}

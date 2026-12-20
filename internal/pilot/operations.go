@@ -119,13 +119,32 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		}
 		return !employeeApproval || approved == gid && job.Project == a.project(next, rr, gg.Account) && workloadActive(ctx, p, next.Devices[id], rr)
 	})
-	if e != nil {
+	state := receiptResolution(d, r, e)
+	if state == "" {
 		return M{"status": "UNKNOWN"}, nil
 	}
-	tag, e := a.DB.Exec(ctx, `WITH changed AS (UPDATE calls SET status='SUCCESS',receipt=$1 WHERE id=$2 AND status='UNKNOWN' RETURNING id)
- INSERT INTO events(actor,action,target,detail) SELECT $3,'reconciled',id,jsonb_build_object('receiptId',$1::bigint,'status','SUCCESS') FROM changed`, receipt, c.ID, u.ID)
-	if e != nil || tag.RowsAffected() != 1 {
+	updated, e := a.recordReconciliation(ctx, c.ID, u.ID, state, receipt)
+	if e != nil || !updated {
 		return nil, conflict
 	}
-	return M{"status": "SUCCESS", "receipt": receipt}, nil
+	return M{"status": state, "receipt": receipt}, nil
+}
+
+func receiptResolution(d Device, r Release, err error) string {
+	switch {
+	case err == nil:
+		return "SUCCESS"
+	case err == oaReceiptNotApplied && d.QwenPawEmployeeID != "" && isOAProcessing(r):
+		return "RECONCILED_NOT_APPLIED"
+	default:
+		return ""
+	}
+}
+
+func (a *App) recordReconciliation(ctx context.Context, id, actor, state string, receipt int64) (bool, error) {
+	tag, err := a.DB.Exec(ctx, `WITH changed AS (
+ UPDATE calls SET status=$1,receipt=$2 WHERE id=$3 AND status='UNKNOWN' RETURNING id
+ ) INSERT INTO events(actor,action,target,detail)
+ SELECT $4,'reconciled',id,jsonb_build_object('receiptId',$2::bigint,'status',$1::text) FROM changed`, state, receipt, id, actor)
+	return tag.RowsAffected() == 1, err
 }
