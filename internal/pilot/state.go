@@ -115,6 +115,7 @@ type App struct {
 	octopJira, octopOA, qwenPawJira, qwenPawOA      *workloadAuth
 	qwenPawGitLab                                   *workloadAuth
 	qwenPawGitLabTest                               *workloadAuth
+	qwenPawGitLabChange                             *workloadAuth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client
@@ -387,6 +388,12 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if m.System == gitLabTestSystem {
 			r := Release{Manifest: m}
 			if !isGitLabTestPipelineStart(r) && !isGitLabTestPipelineRead(r) {
+				return nil, denied
+			}
+		}
+		if m.System == gitLabChangeSystem {
+			r := Release{Manifest: m}
+			if !isGitLabTestChange(r) && !isGitLabTestSource(r) {
 				return nil, denied
 			}
 		}

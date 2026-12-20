@@ -114,7 +114,7 @@ func runWorkloadAcceptance(t *testing.T, app *App, gateway *httptest.Server, tes
 	}
 	gateway.Config.Handler = app.Handler(t.TempDir())
 	gateway.StartTLS()
-	for _, auth := range []*workloadAuth{app.octopJira, app.octopOA, app.qwenPawJira, app.qwenPawOA, app.qwenPawGitLab, app.qwenPawGitLabTest} {
+	for _, auth := range []*workloadAuth{app.octopJira, app.octopOA, app.qwenPawJira, app.qwenPawOA, app.qwenPawGitLab, app.qwenPawGitLabTest, app.qwenPawGitLabChange} {
 		if auth != nil {
 			auth.client.Transport = gateway.Client().Transport
 		}

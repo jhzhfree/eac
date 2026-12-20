@@ -55,7 +55,7 @@ func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, i
 	}
 	if p.backend.Zone == a.Backend.Zone {
 		var authorize func(context.Context) bool
-		if mode == "receipt" || r.System == "oa" || isGitLabTestPipelineStart(r) || isGitLabTestPipelineRead(r) {
+		if mode == "receipt" || r.System == "oa" || gitLabDeliverySystem(r.System) {
 			authorize = check
 		}
 		return a.executeREST(ctx, p, r, account, who, id, args, mode == "receipt", authorize)
@@ -89,6 +89,13 @@ func (a *App) remoteREST(ctx context.Context, payload restTask, p *restProfile, 
 		return nil, 0, denied
 	}
 	if e != nil || len(res.Items) != 0 {
+		return nil, 0, downstream
+	}
+	if res.SourceChanged {
+		if mode == "invoke" && isGitLabTestChange(Release{Manifest: payload.Manifest}) &&
+			len(res.Records) == 0 && res.ReceiptID == 0 {
+			return nil, 0, staleSource
+		}
 		return nil, 0, downstream
 	}
 	if mode == "probe" {
@@ -150,6 +157,10 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 	if t.Operation != "invoke" && t.Operation != "receipt" || m.System != x.Code || m.Contract == nil || a.restRevision(m, x) == "" || digest([]any{m, x, profile.fingerprint(), t.Binding}) != t.Revision {
 		return zone.Result{}, denied
 	}
-	rows, n, e := a.executeREST(ctx, p, Release{Manifest: m, ID: t.Revision}, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt", nil)
+	revision := Release{Manifest: m, ID: t.Revision}
+	rows, n, e := a.executeREST(ctx, p, revision, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt", nil)
+	if e == staleSource && t.Operation == "invoke" && isGitLabTestChange(revision) {
+		return zone.Result{SourceChanged: true}, nil
+	}
 	return zone.Result{Records: rows, ReceiptID: n}, e
 }

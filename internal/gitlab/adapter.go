@@ -40,6 +40,8 @@ var (
 	}
 	errConfig   = errors.New("invalid GitLab adapter configuration")
 	errAccess   = errors.New("GitLab project unavailable")
+	errMissing  = errors.New("GitLab record unavailable")
+	errStale    = errors.New("GitLab source version changed")
 	errUpstream = errors.New("invalid GitLab response")
 	errQuery    = errors.New("invalid GitLab query")
 )
@@ -52,6 +54,7 @@ type ProjectConfig struct {
 	EACSecretFile   string              `json:"eacSecretFile"`
 	GitLabTokenFile string              `json:"gitlabTokenFile"`
 	TestPipeline    *TestPipelineConfig `json:"testPipeline,omitempty"`
+	TestChange      *TestChangeConfig   `json:"testChange,omitempty"`
 }
 
 type Config struct {
@@ -63,6 +66,7 @@ type Config struct {
 type account struct {
 	bearer, token string
 	testPipeline  *testPipeline
+	testChange    *testChange
 }
 
 type adapter struct {
@@ -121,17 +125,31 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			}
 			secrets[rule.secret] = true
 		}
-		a.accounts[id] = account{bearer: "Bearer " + secret, token: token, testPipeline: rule}
+		change, err := loadTestChange(cfg.TestChange, secret, token)
+		if err != nil {
+			return nil, err
+		}
+		if change != nil {
+			if secrets[change.secret] || rule != nil &&
+				(change.token == rule.token || change.secret == rule.token || change.token == rule.secret) {
+				return nil, errConfig
+			}
+			secrets[change.secret] = true
+		}
+		a.accounts[id] = account{bearer: "Bearer " + secret, token: token, testPipeline: rule, testChange: change}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", a.health)
-	mux.HandleFunc("GET /projects/{projectId}", a.scoped(http.MethodGet, false, a.project))
-	mux.HandleFunc("GET /projects/{projectId}/merge-requests", a.scoped(http.MethodGet, false, a.mergeRequests))
-	mux.HandleFunc("GET /projects/{projectId}/merge-requests/{iid}", a.scoped(http.MethodGet, false, a.mergeRequest))
-	mux.HandleFunc("GET /projects/{projectId}/pipelines", a.scoped(http.MethodGet, false, a.pipelines))
-	mux.HandleFunc("POST /projects/{projectId}/test-pipelines", a.scoped(http.MethodPost, true, a.startTestPipeline))
-	mux.HandleFunc("GET /projects/{projectId}/test-pipelines/{pipelineId}", a.scoped(http.MethodGet, true, a.testPipelineStatus))
-	mux.HandleFunc("GET /pipeline-receipts/{invocationId}", a.scoped(http.MethodGet, true, a.testPipelineReceipt))
+	mux.HandleFunc("GET /projects/{projectId}", a.scoped(http.MethodGet, projectCredential, a.project))
+	mux.HandleFunc("GET /projects/{projectId}/merge-requests", a.scoped(http.MethodGet, projectCredential, a.mergeRequests))
+	mux.HandleFunc("GET /projects/{projectId}/merge-requests/{iid}", a.scoped(http.MethodGet, projectCredential, a.mergeRequest))
+	mux.HandleFunc("GET /projects/{projectId}/pipelines", a.scoped(http.MethodGet, projectCredential, a.pipelines))
+	mux.HandleFunc("POST /projects/{projectId}/test-pipelines", a.scoped(http.MethodPost, pipelineCredential, a.startTestPipeline))
+	mux.HandleFunc("GET /projects/{projectId}/test-pipelines/{pipelineId}", a.scoped(http.MethodGet, pipelineCredential, a.testPipelineStatus))
+	mux.HandleFunc("GET /pipeline-receipts/{invocationId}", a.scoped(http.MethodGet, pipelineCredential, a.testPipelineReceipt))
+	mux.HandleFunc("GET /projects/{projectId}/test-source", a.scoped(http.MethodGet, changeCredential, a.testSource))
+	mux.HandleFunc("POST /projects/{projectId}/test-changes", a.scoped(http.MethodPost, changeCredential, a.commitTestChange))
+	mux.HandleFunc("GET /change-receipts/{invocationId}", a.scoped(http.MethodGet, changeCredential, a.testChangeReceipt))
 	return mux, nil
 }
 
@@ -153,7 +171,8 @@ func authorized(r *http.Request, bearer string) bool {
 func (a *adapter) health(w http.ResponseWriter, r *http.Request) {
 	for _, account := range a.accounts {
 		if authorized(r, account.bearer) ||
-			account.testPipeline != nil && authorized(r, "Bearer "+account.testPipeline.secret) {
+			account.testPipeline != nil && authorized(r, "Bearer "+account.testPipeline.secret) ||
+			account.testChange != nil && authorized(r, "Bearer "+account.testChange.secret) {
 			writeJSON(w, map[string]any{"status": "ok"})
 			return
 		}
@@ -163,7 +182,31 @@ func (a *adapter) health(w http.ResponseWriter, r *http.Request) {
 
 type readAction func(*http.Request, string, string) (map[string]any, error)
 
-func (a *adapter) scoped(method string, delivery bool, action readAction) http.HandlerFunc {
+type credentialScope int
+
+const (
+	projectCredential credentialScope = iota
+	pipelineCredential
+	changeCredential
+)
+
+func (c account) credential(scope credentialScope) string {
+	switch scope {
+	case projectCredential:
+		return c.bearer
+	case pipelineCredential:
+		if c.testPipeline != nil {
+			return "Bearer " + c.testPipeline.secret
+		}
+	case changeCredential:
+		if c.testChange != nil {
+			return "Bearer " + c.testChange.secret
+		}
+	}
+	return ""
+}
+
+func (a *adapter) scoped(method string, scope credentialScope, action readAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -175,15 +218,7 @@ func (a *adapter) scoped(method string, delivery bool, action readAction) http.H
 		}
 		subject := r.Header.Get("X-EAC-Subject")
 		account := a.accounts[project]
-		bearer := account.bearer
-		if delivery {
-			if account.testPipeline == nil {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			bearer = "Bearer " + account.testPipeline.secret
-		}
-		if !authorized(r, bearer) || r.Header.Get("X-EAC-Project") != project ||
+		if !authorized(r, account.credential(scope)) || r.Header.Get("X-EAC-Project") != project ||
 			!employee.MatchString(subject) {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -193,10 +228,12 @@ func (a *adapter) scoped(method string, delivery bool, action readAction) http.H
 		case nil:
 			payload["subject"], payload["project"] = subject, project
 			writeJSON(w, payload)
-		case errAccess:
+		case errAccess, errMissing:
 			w.WriteHeader(http.StatusForbidden)
 		case errQuery:
 			w.WriteHeader(http.StatusBadRequest)
+		case errStale:
+			w.WriteHeader(http.StatusConflict)
 		default:
 			w.WriteHeader(http.StatusBadGateway)
 		}
@@ -236,7 +273,10 @@ func (a *adapter) request(ctx context.Context, method, path, token string, query
 	if method == http.MethodPost {
 		expected = http.StatusCreated
 	}
-	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound {
+	if response.StatusCode == http.StatusNotFound {
+		return nil, errMissing
+	}
+	if response.StatusCode == http.StatusForbidden {
 		return nil, errAccess
 	}
 	if response.StatusCode != expected {

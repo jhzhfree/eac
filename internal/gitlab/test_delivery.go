@@ -3,7 +3,6 @@ package gitlab
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -83,6 +82,23 @@ func (p pipeline) receipt(id string) map[string]any {
 // The project, reviewed CI configuration and protected branch head must agree
 // before the adapter uses the separate pipeline creation credential.
 func (a *adapter) checkTestBranch(r *http.Request, project, token, branch, commit string, rule *testPipeline) error {
+	if err := a.checkTestRepository(r, project, token); err != nil {
+		return err
+	}
+	if err := a.checkCI(r, project, token, commit, rule.CISHA256); err != nil {
+		return err
+	}
+	head, err := a.readBranch(r, project, token, branch)
+	if err != nil {
+		return err
+	}
+	if !head.Protected || head.Commit.ID != commit {
+		return errAccess
+	}
+	return nil
+}
+
+func (a *adapter) checkTestRepository(r *http.Request, project, token string) error {
 	var repo struct {
 		ID         int64  `json:"id"`
 		Archived   *bool  `json:"archived"`
@@ -95,30 +111,16 @@ func (a *adapter) checkTestBranch(r *http.Request, project, token, branch, commi
 		(repo.ConfigPath != "" && repo.ConfigPath != ".gitlab-ci.yml") {
 		return errAccess
 	}
-	var ci struct {
-		Path     string `json:"file_path"`
-		Encoding string `json:"encoding"`
-		Content  string `json:"content"`
-		Commit   string `json:"commit_id"`
-	}
-	if _, err := a.get(r.Context(), project+"/repository/files/.gitlab-ci.yml", token, url.Values{"ref": {commit}}, &ci); err != nil {
+	return nil
+}
+
+func (a *adapter) checkCI(r *http.Request, project, token, commit, expected string) error {
+	file, raw, err := a.readRepositoryFile(r, project, token, ".gitlab-ci.yml", commit)
+	if err != nil {
 		return err
 	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(ci.Content)
 	digest := sha256.Sum256(raw)
-	if err != nil || len(raw) == 0 || len(raw) > 64<<10 || ci.Path != ".gitlab-ci.yml" ||
-		ci.Encoding != "base64" || ci.Commit != commit || hex.EncodeToString(digest[:]) != rule.CISHA256 {
-		return errAccess
-	}
-	var head struct {
-		Name      string `json:"name"`
-		Protected bool   `json:"protected"`
-		Commit    struct{ ID string }
-	}
-	if _, err := a.get(r.Context(), project+"/repository/branches/"+url.PathEscape(branch), token, nil, &head); err != nil {
-		return err
-	}
-	if head.Name != branch || !head.Protected || head.Commit.ID != commit {
+	if len(raw) == 0 || file.Commit != commit || hex.EncodeToString(digest[:]) != expected {
 		return errAccess
 	}
 	return nil

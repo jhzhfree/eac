@@ -19,13 +19,16 @@ type gitLabDeliveryFixture struct {
 	t                                     *testing.T
 	app                                   *App
 	secret, readToken, writeToken, digest string
+	changeSecret, changeToken             string
 	ci                                    []byte
 	mu                                    sync.Mutex
 	created                               map[string]M
+	changes                               map[string]M
 	lookups, posts                        int
+	changePosts, sourceReads              int
 }
 
-func newGitLabDeliveryFixture(t *testing.T, app *App, secret, readToken string) *gitLabDeliveryFixture {
+func newGitLabDeliveryFixture(t *testing.T, app *App, secret, changeSecret, readToken string) *gitLabDeliveryFixture {
 	t.Helper()
 	if secret == "" {
 		return nil
@@ -35,13 +38,17 @@ func newGitLabDeliveryFixture(t *testing.T, app *App, secret, readToken string) 
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256(ci)
-	f := &gitLabDeliveryFixture{t: t, app: app, secret: secret, readToken: readToken,
-		writeToken: iam.ID(), digest: hex.EncodeToString(hash[:]), ci: ci, created: map[string]M{}}
+	f := &gitLabDeliveryFixture{t: t, app: app, secret: secret, changeSecret: changeSecret, readToken: readToken,
+		writeToken: iam.ID(), changeToken: iam.ID(), digest: hex.EncodeToString(hash[:]), ci: ci,
+		created: map[string]M{}, changes: map[string]M{}}
 	t.Cleanup(func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.posts != 2 || f.lookups == 0 || len(f.created) != 2 {
 			t.Errorf("GitLab should create two reviewed pipelines and reconcile the lost response: %d writes, %d lookups", f.posts, f.lookups)
+		}
+		if f.changePosts != 1 || len(f.changes) != 1 || f.sourceReads != 5 {
+			t.Errorf("GitLab should apply one change and refuse the stale and revoked changes: %d writes, %d source reads", f.changePosts, f.sourceReads)
 		}
 	})
 	return f
@@ -57,6 +64,9 @@ func (f *gitLabDeliveryFixture) serve(w http.ResponseWriter, r *http.Request, op
 	if operation == "pipeline" {
 		method, token = http.MethodPost, f.writeToken
 	}
+	if operation == "repository/commits" {
+		method, token = http.MethodPost, f.changeToken
+	}
 	if r.Method != method || r.Header.Get("PRIVATE-TOKEN") != token || r.Header.Get("Authorization") != "" {
 		f.t.Error("GitLab test delivery used the wrong method or credential")
 		w.WriteHeader(http.StatusForbidden)
@@ -65,13 +75,29 @@ func (f *gitLabDeliveryFixture) serve(w http.ResponseWriter, r *http.Request, op
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	commit := strings.Repeat("c", 40)
+	base := strings.Repeat("a", 40)
 	switch {
-	case operation == "repository/files/.gitlab-ci.yml" && query.Get("ref") == commit:
+	case operation == "repository/files/.gitlab-ci.yml" && (query.Get("ref") == commit || query.Get("ref") == base):
 		write(w, 200, M{"file_path": ".gitlab-ci.yml", "encoding": "base64",
-			"content": base64.StdEncoding.EncodeToString(f.ci), "commit_id": commit})
+			"content": base64.StdEncoding.EncodeToString(f.ci), "commit_id": query.Get("ref")})
+	case operation == "repository/files/src/pricing.py" && query.Get("ref") == "main":
+		f.sourceReads++
+		last := strings.Repeat("b", 40)
+		if f.sourceReads >= 4 {
+			last = strings.Repeat("d", 40)
+		}
+		raw := []byte("# pricing\r\n# fixture\r\nDEFAULT_RATE = 1\r\nSURCHARGE = 0\r\n")
+		write(w, 200, M{"file_path": "src/pricing.py", "encoding": "base64",
+			"content": base64.StdEncoding.EncodeToString(raw), "commit_id": base, "last_commit_id": last})
 	case strings.HasPrefix(operation, "repository/branches/"):
 		branch := strings.TrimPrefix(operation, "repository/branches/")
-		write(w, 200, M{"name": branch, "protected": gitlab.ValidTestBranch(branch), "commit": M{"id": commit}})
+		if head := f.changes[branch]; head != nil {
+			write(w, 200, M{"name": branch, "protected": true, "commit": head})
+		} else {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case operation == "repository/commits":
+		f.commit(w, r, base, commit)
 	case operation == "pipeline":
 		f.create(w, r, commit)
 	case operation == "pipelines" && query.Get("name") != "":
@@ -115,6 +141,42 @@ func (f *gitLabDeliveryFixture) serve(w http.ResponseWriter, r *http.Request, op
 		w.WriteHeader(http.StatusBadRequest)
 	}
 	return true
+}
+
+func (f *gitLabDeliveryFixture) commit(w http.ResponseWriter, r *http.Request, base, commit string) {
+	f.changePosts++
+	var body struct {
+		Branch   string
+		StartSHA string `json:"start_sha"`
+		Message  string `json:"commit_message"`
+		Actions  []struct {
+			Action  string
+			Path    string `json:"file_path"`
+			Content string
+			Last    string `json:"last_commit_id"`
+		}
+	}
+	if decode(r.Body, &body) != nil || !gitlab.ValidTestBranch(body.Branch) ||
+		body.StartSHA != base || len(body.Actions) != 1 ||
+		body.Actions[0].Action != "update" || body.Actions[0].Path != "src/pricing.py" ||
+		body.Actions[0].Last != strings.Repeat("b", 40) ||
+		body.Actions[0].Content != "# pricing\r\n# fixture\r\nDEFAULT_RATE = 2\r\nSURCHARGE = 1\r\n" {
+		f.t.Error("GitLab received an incorrect file edit or base version")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	_, marker, found := strings.Cut(body.Message, "\n\nEAC-Invocation: ")
+	id, _, _ := strings.Cut(marker, "\n")
+	var reviewer string
+	if !found || f.changes[body.Branch] != nil ||
+		f.app.DB.QueryRow(r.Context(), "SELECT reviewer FROM calls WHERE id=$1 AND tool=$2 AND status='DISPATCHING'", id, gitLabChangeSystem+"/"+gitLabChangeCommitTool).Scan(&reviewer) != nil ||
+		reviewer != "reviewer" {
+		f.t.Error("GitLab commit bypassed review or repeated a write")
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	f.changes[body.Branch] = M{"id": commit, "message": body.Message, "parent_ids": []string{base}}
+	panic(http.ErrAbortHandler) // Commit accepted before the response is lost.
 }
 
 func (f *gitLabDeliveryFixture) create(w http.ResponseWriter, r *http.Request, commit string) {

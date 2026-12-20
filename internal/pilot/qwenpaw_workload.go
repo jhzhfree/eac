@@ -36,8 +36,13 @@ func (a *App) RegisterQwenPaw(issuer, secret string) error {
 	if err != nil {
 		return err
 	}
+	gitlabChange, err := a.newWorkloadAuth(issuer, secret, "/mcp/qwenpaw/gitlab-change", qwenPawClient, false)
+	if err != nil {
+		return err
+	}
 	a.qwenPawJira, a.qwenPawOA, a.qwenPawGitLab = jira, oa, gitlab
 	a.qwenPawGitLabTest = gitlabTest
+	a.qwenPawGitLabChange = gitlabChange
 	return nil
 }
 
@@ -49,6 +54,8 @@ func (a *App) qwenPawAuth(service string) *workloadAuth {
 		return a.qwenPawGitLab
 	case gitLabTestSystem:
 		return a.qwenPawGitLabTest
+	case gitLabChangeSystem:
+		return a.qwenPawGitLabChange
 	case "oa":
 		return a.qwenPawOA
 	default:
@@ -65,12 +72,12 @@ func qwenPawClientFor(employee string) string {
 
 func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service string) (Identity, error) {
 	proof := strings.HasPrefix(r.Header.Get("Authorization"), "DPoP ")
-	if service == gitLabTestSystem && !proof {
+	if gitLabDeliverySystem(service) && !proof {
 		return Identity{}, unauthorized
 	}
 	lifetime := time.Minute
 	if proof {
-		if service != "oa" && service != gitLabTestSystem {
+		if service != "oa" && !gitLabDeliverySystem(service) {
 			return Identity{}, unauthorized
 		}
 		lifetime = 5 * time.Minute
@@ -87,6 +94,7 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 		Generation   string                `json:"workload_generation"`
 		DeliveryRun  string                `json:"qwenpaw_delivery_run"`
 		Project      string                `json:"qwenpaw_delivery_project"`
+		Source       bool                  `json:"qwenpaw_delivery_source"`
 		Confirmation *struct{ Jkt string } `json:"cnf"`
 	}
 	if verified.Claims(&claims) != nil || claims.ClientID != verified.Subject || !valid(claims.Instance) ||
@@ -94,11 +102,12 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 		!workloadGeneration.MatchString(claims.Generation) {
 		return Identity{}, unauthorized
 	}
-	if service == gitLabTestSystem {
-		if !qwenPawUser.MatchString(claims.DeliveryRun) || !gitlab.ValidID(claims.Project) {
+	if gitLabDeliverySystem(service) {
+		if !qwenPawUser.MatchString(claims.DeliveryRun) || !gitlab.ValidID(claims.Project) ||
+			claims.Source && service != gitLabChangeSystem {
 			return Identity{}, unauthorized
 		}
-	} else if claims.DeliveryRun != "" || claims.Project != "" {
+	} else if claims.DeliveryRun != "" || claims.Project != "" || claims.Source {
 		return Identity{}, unauthorized
 	}
 	for id, d := range s.Devices {
@@ -116,8 +125,9 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 			ID: id, Stamp: digest(d), Until: verified.Expiry.Unix(),
 			QwenPawGeneration: claims.Generation, QwenPawProof: proof,
 			QwenPawDeliveryRun: claims.DeliveryRun, QwenPawProject: claims.Project,
+			QwenPawSource: claims.Source,
 		}
-		if err := o.checkPolicy(r.Context(), d.Client, claims.Generation, p.deliveryScope()); err != nil {
+		if err := o.checkPolicy(r.Context(), d.Client, claims.Generation, p.deliveryScope(service)); err != nil {
 			return Identity{}, err
 		}
 		return p, nil
@@ -126,8 +136,9 @@ func (o *workloadAuth) identifyQwenPaw(a *App, r *http.Request, s State, service
 }
 
 func (a *App) qwenPawActive(ctx context.Context, p Identity, d Device, r Release) error {
-	if r.System == gitLabTestSystem {
-		if d.QwenPawEmployeeID == "" || p.QwenPawDeliveryRun == "" || !p.QwenPawProof || !d.RequireProof {
+	if gitLabDeliverySystem(r.System) {
+		if d.QwenPawEmployeeID == "" || p.QwenPawDeliveryRun == "" || !p.QwenPawProof ||
+			!d.RequireProof || p.QwenPawSource != isGitLabTestSource(r) {
 			return denied
 		}
 	}
@@ -138,16 +149,27 @@ func (a *App) qwenPawActive(ctx context.Context, p Identity, d Device, r Release
 	if auth == nil || r.Operation != "list" && (!isEmployeeApproval(r) || !p.QwenPawProof || !d.RequireProof) {
 		return denied
 	}
-	return auth.checkPolicy(ctx, d.Client, p.QwenPawGeneration, p.deliveryScope())
+	return auth.checkPolicy(ctx, d.Client, p.QwenPawGeneration, p.deliveryScope(r.Service))
 }
 
-func (p Identity) deliveryScope() url.Values {
+func (p Identity) deliveryScope(service string) url.Values {
 	if p.QwenPawDeliveryRun == "" {
 		return nil
 	}
-	return url.Values{"delivery_run": {p.QwenPawDeliveryRun}, "gitlab_project": {p.QwenPawProject}}
+	q := url.Values{"delivery_run": {p.QwenPawDeliveryRun}, "gitlab_project": {p.QwenPawProject}}
+	if service == gitLabChangeSystem {
+		q.Set("gitlab_change", "true")
+		if p.QwenPawSource {
+			q.Set("gitlab_source", "true")
+		}
+	}
+	return q
 }
 
 func isEmployeeApproval(r Release) bool {
-	return isOAProcessing(r) || isGitLabTestPipelineStart(r)
+	return isOAProcessing(r) || isGitLabTestPipelineStart(r) || isGitLabTestChange(r)
+}
+
+func gitLabDeliverySystem(service string) bool {
+	return service == gitLabTestSystem || service == gitLabChangeSystem
 }

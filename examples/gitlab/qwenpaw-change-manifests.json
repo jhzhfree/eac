@@ -1,0 +1,61 @@
+[
+  {
+    "System": "gitlab-change",
+    "Service": "gitlab-change",
+    "Tool": "read_gitlab_delivery_source",
+    "Description": "Read a bounded source window for a GitLab delivery task",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}/test-source",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "path": {"type": "string", "in": "query", "target": "path", "required": true},
+        "first": {"type": "integer", "in": "query", "target": "first", "required": true}
+      },
+      "outputs": {
+        "path": {"type": "string", "path": "path"},
+        "base_sha": {"type": "string", "path": "base_sha"},
+        "file_sha": {"type": "string", "path": "file_sha"},
+        "lines": {
+          "type": "array",
+          "path": "lines",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"number": {"type": "integer"}, "text": {"type": "string"}},
+              "required": ["number", "text"]
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "System": "gitlab-change",
+    "Service": "gitlab-change",
+    "Tool": "commit_gitlab_test_change",
+    "Description": "Approve a bounded single-file edit on an isolated GitLab test branch",
+    "Operation": "submit",
+    "contract": {
+      "method": "POST",
+      "path": "/projects/{projectId}/test-changes",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "run_id": {"type": "string", "in": "body", "target": "run_id", "required": true},
+        "path": {"type": "string", "in": "body", "target": "path", "required": true},
+        "base_sha": {"type": "string", "in": "body", "target": "base_sha", "required": true},
+        "file_sha": {"type": "string", "in": "body", "target": "file_sha", "required": true},
+        "first": {"type": "integer", "in": "body", "target": "first", "required": true},
+        "line": {"type": "integer", "in": "body", "target": "line", "required": true},
+        "line_count": {"type": "integer", "in": "body", "target": "line_count", "required": true},
+        "replacement": {"type": "string", "in": "body", "target": "replacement", "required": true}
+      },
+      "outputs": {
+        "branch": {"type": "string", "path": "branch"},
+        "commit": {"type": "string", "path": "commit"}
+      }
+    }
+  }
+]

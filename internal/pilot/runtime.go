@@ -20,6 +20,7 @@ type Identity struct {
 	QwenPawProof        bool   `json:",omitempty"`
 	QwenPawDeliveryRun  string `json:",omitempty"`
 	QwenPawProject      string `json:",omitempty"`
+	QwenPawSource       bool   `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
@@ -51,6 +52,7 @@ type Result struct {
 }
 
 var mismatch = errors.New("IDEMPOTENCY_CONFLICT")
+var staleSource = errors.New("GITLAB_SOURCE_CHANGED")
 
 func callDigest(p Identity, g Grant, r Release, in Input) string {
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
@@ -190,12 +192,16 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 		return a.stillAllowed(c, p, r, gid, policy)
 	}
 	if r.Contract != nil {
-		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !isGitLabTestPipelineStart(r) && !check(ctx)) {
+		if r.Operation == "submit" && (fence == 0 || r.System != "oa" && !gitLabDeliverySystem(r.System) && !check(ctx)) {
 			return denied
 		}
 		rows, receipt, e := a.routeREST(ctx, s, r, g.Account, who, out.ID, in.args, "invoke", check)
 		if e != nil {
 			if e == unavailable || e == denied {
+				return e
+			}
+			if e == staleSource {
+				out.Status = "STALE"
 				return e
 			}
 			out.Status = "FAILED"
@@ -305,7 +311,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 			return Result{}, e
 		}
 		var args M
-		if isGitLabTestPipelineStart(r) {
+		if gitLabDeliverySystem(r.System) {
 			var sealed []byte
 			var job envelope
 			if a.DB.QueryRow(ctx, "SELECT sealed FROM calls WHERE id=$1 AND instance=$2", id, p.ID).Scan(&sealed) != nil ||
@@ -339,7 +345,7 @@ func (a *App) status(ctx context.Context, p Identity, id string) (Result, error)
 }
 func (a *App) report(ctx context.Context) (json.RawMessage, error) {
 	var raw json.RawMessage
-	sql := `SELECT jsonb_build_object('success',count(*) filter(where status='SUCCESS'),'failed',count(*) filter(where status in ('FAILED','DENIED')),'unknown',count(*) filter(where status='UNKNOWN'),'running',count(*) filter(where status='RUNNING')) FROM calls`
+	sql := `SELECT jsonb_build_object('success',count(*) filter(where status='SUCCESS'),'failed',count(*) filter(where status in ('FAILED','DENIED','STALE')),'unknown',count(*) filter(where status='UNKNOWN'),'running',count(*) filter(where status='RUNNING')) FROM calls`
 	if a.DB.QueryRow(ctx, sql).Scan(&raw) != nil {
 		return nil, unavailable
 	}

@@ -72,6 +72,28 @@ EAC 按工具订阅选择项目账号，适配器再次核对业务凭据与项�
 
 移除 `gitlab_read_endpoint` 并重启 Hub 后，查询恢复走已配置的 `gitlab_endpoint`。
 
+## 启用 GitLab 代码提交审批
+
+1. 使用专用测试项目并保护基准分支及 `qwenpaw-test/*`。将测试分支的写权限限定给登记的执行账号。用 [流水线样例](../examples/gitlab/qwenpaw-test.gitlab-ci.yml) 配置测试运行器，并登记已审核的 CI 文件 SHA-256。
+2. 在 GitLab 适配器对应项目下添加 `testChange`。配置独立的 EAC 业务密钥和有权限创建测试分支及提交单文件变更的项目 API 令牌。通用项目查询令牌负责读取基准分支、源码与提交回执。
+
+   ```json
+   {
+     "eacSecretFile": "/run/secrets/plat-gitlab-change-key",
+     "tokenFile": "/run/secrets/gitlab-project-101-change-token",
+     "baseBranch": "main",
+     "ciSha256": "<已审核的 .gitlab-ci.yml 的 SHA-256>",
+     "files": ["src/pricing.py"]
+   }
+   ```
+
+3. 将 [代码变更连接配置](../examples/gitlab/qwenpaw-change-connectors.json) 加入 `REST_CONNECTORS`，提供相应的 `REST_SECRETS`，登记 `gitlab-change` 系统。发布 [源码读取和提交工具](../examples/gitlab/qwenpaw-change-manifests.json)，启用员工工作负载持钥证明，再为员工批准对应项目的两项订阅。提交工具使用现有 R2 审核策略。
+4. 在 QwenPaw 启用任务群 GitLab 测试交付，配置 `gitlab_change_endpoint` 为 `https://eac.example.org/mcp/qwenpaw/gitlab-change`。研发岗发起 **提交测试分支变更**，审核人在 EAC **审批与任务** 核对仓库、文件、原版本与替换内容后批准。
+
+源码读取仅在任务准备期间开放，并限制在登记文件的十行窗口内。执行前，EAC 在线验证员工、岗位、项目和工具授权。适配器复核基准提交、文件最后提交及 CI 摘要，然后从已批准的版本创建 `qwenpaw-test/<任务执行编号>` 并提交单文件变更。基准或文件版本变化会阻止提交，任务群会显示版本冲突。
+
+提交回包丢失时，适配器按隔离分支、原审批编号、变更摘要及父提交核对 GitLab 记录。任务群获得完整提交 SHA 后才能选择该变更启动测试流水线。EAC 为同一任务保留原审批记录，回执查询使用独立的读取请求。
+
 ## 启用 GitLab 测试流水线审批
 
 1. 使用 GitLab 16.9 或更新版本的专用测试项目，保护 `qwenpaw-test/*` 分支，并将写权限限定给登记的执行账号。用 [流水线样例](../examples/gitlab/qwenpaw-test.gitlab-ci.yml) 配置两个作业和测试环境。样例要求 API 触发、隔离分支和审批 SHA，使用 `QWENPAW_EAC_PIPELINE_NAME` 作为流水线名称以便查回回执。冻结经审核的 CI 文件、使用专用测试运行器和测试部署凭据。修改 CI 文件后重新审核并登记原始文件的 SHA-256。
@@ -89,7 +111,7 @@ EAC 按工具订阅选择项目账号，适配器再次核对业务凭据与项�
    ```
 
 3. 将 [测试连接配置](../examples/gitlab/qwenpaw-test-connectors.json) 加入 EAC，注入对应的 `REST_SECRETS`，登记 `gitlab-test` 系统。发布 [测试流水线清单](../examples/gitlab/qwenpaw-test-manifests.json)，为相应组织启用可审批 R2 的策略。为员工登记开启 `enableQwenPawProof`，授权两个测试工具使用相同项目账号。
-4. Hub 配置 `gitlab_test_endpoint` 为 `https://eac.example.org/mcp/qwenpaw/gitlab-test`。新测试任务在 EAC **审批与任务** 中等待审核，代码提交和已在原网关受理的任务使用原 `gitlab_endpoint`。审批与执行须在工作负载授权有效期内完成，当前最长五分钟。
+4. Hub 配置 `gitlab_test_endpoint` 为 `https://eac.example.org/mcp/qwenpaw/gitlab-test`。新测试任务在 EAC **审批与任务** 中等待审核。审批与执行须在工作负载授权有效期内完成，当前最长五分钟。
 
 员工令牌绑定任务编号和 GitLab 项目。EAC 在执行前向 Hub 确认发起人的项目和岗位授权，并复核自身的工具订阅。审批通过后，适配器检查保护分支的当前 SHA 与登记的 CI 摘要，再触发测试流水线。单测和部署作业均完成且 GitLab 有同一 SHA、作业和测试环境的成功部署记录时，任务群才显示完成。
 
@@ -103,4 +125,4 @@ EAC 为同一任务保存一个审批记录。触发回包丢失时按原调用�
 go test -count=1 -v ./internal/pilot -run '^TestQwenPawLive$'
 ```
 
-验收启用真实 Hub、EAC、GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、GitLab 项目发现、过滤及分页、跨项目拒绝、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式还覆盖任务群代码提交与测试审批分流、测试流水线回包丢失后对账、测试失败与任务群岗位撤销。
+验收启用真实 Hub、EAC、GitLab 适配器和 TLS，并使用模拟目录、Jira、OA 与 GitLab API。用例覆盖私人智能体查询、GitLab 项目发现、过滤及分页、跨项目拒绝、订阅撤销、员工停用、令牌受众、持钥证明重放拒绝、OA 审批及回执对账。审批模式覆盖 EAC 代码提交、文件版本变化、同一提交的测试审批、提交和测试回包丢失后对账、测试失败与任务群岗位撤销。

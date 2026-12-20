@@ -93,7 +93,8 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 	if r.Operation == "submit" && (!d.RequireProof || d.QwenPawEmployeeID != "" && !p.QwenPawProof) {
 		return out, denied
 	}
-	if isGitLabTestPipelineStart(r) && (p.QwenPawDeliveryRun == "" || in.Key != p.QwenPawDeliveryRun) {
+	if r.Operation == "submit" && gitLabDeliverySystem(r.System) &&
+		(p.QwenPawDeliveryRun == "" || in.Key != p.QwenPawDeliveryRun) {
 		return out, denied
 	}
 	sub := s.Grants[gid]

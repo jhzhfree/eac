@@ -22,7 +22,7 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 	tokens := map[string]string{"101": iam.ID(), "202": iam.ID()}
 	var mu sync.Mutex
 	calls := map[string]int{}
-	delivery := newGitLabDeliveryFixture(t, app, vault["plat-gitlab-test-key"], tokens["101"])
+	delivery := newGitLabDeliveryFixture(t, app, vault["plat-gitlab-test-key"], vault["plat-gitlab-change-key"], tokens["101"])
 	git := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := strings.TrimPrefix(r.URL.Path, "/api/v4/projects/")
 		project, operation, _ := strings.Cut(target, "/")
@@ -113,6 +113,11 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 			TokenFile:     file("delivery-gitlab.key", []byte(delivery.writeToken)),
 			CISHA256:      delivery.digest, UnitJob: "unit_tests", DeployJob: "deploy_test", Environment: "test",
 		}
+		project.TestChange = &gitlab.TestChangeConfig{
+			EACSecretFile: file("change-eac.key", []byte(delivery.changeSecret)),
+			TokenFile:     file("change-gitlab.key", []byte(delivery.changeToken)),
+			CISHA256:      delivery.digest, BaseBranch: "main", Files: []string{"src/pricing.py"},
+		}
 		cfg.Projects["101"] = project
 	}
 	handler, err := gitlab.NewHandler(cfg)
@@ -128,7 +133,8 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 				owners[projects[project]] != r.Header.Get("X-EAC-Subject") ||
 				!oaID.MatchString(r.Header.Get("X-EAC-Request-Id")) ||
 				(!strings.HasPrefix(r.URL.Path+"/", "/projects/"+project+"/") &&
-					r.URL.Path != "/pipeline-receipts/"+r.Header.Get("X-EAC-Request-Id")) {
+					r.URL.Path != "/pipeline-receipts/"+r.Header.Get("X-EAC-Request-Id") &&
+					r.URL.Path != "/change-receipts/"+r.Header.Get("X-EAC-Request-Id")) {
 				t.Error("GitLab adapter received a request outside the granted employee and project")
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -141,8 +147,11 @@ func registerQwenPawGitLabFixture(t *testing.T, app *App, vault map[string]strin
 		account.Endpoint, account.backend.client = adapter.URL, adapter.Client()
 	}
 	if delivery != nil {
-		account := app.rest[gitLabTestSystem].member("plat-gitlab-test")
-		account.Endpoint, account.backend.client = adapter.URL, adapter.Client()
+		for _, system := range []string{gitLabTestSystem, gitLabChangeSystem} {
+			profile := app.rest[system]
+			account := profile.member(profile.Account)
+			account.Endpoint, account.backend.client = adapter.URL, adapter.Client()
+		}
 	}
 	t.Cleanup(func() {
 		mu.Lock()

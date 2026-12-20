@@ -88,11 +88,7 @@ func (a *App) callGitLabTestDelivery(w http.ResponseWriter, req *http.Request, s
 		return fail(gitLabDeliveryCode(err))
 	}
 	if tool != gitLabTestStatusTool {
-		data := M{"invocation_id": out.ID, "status": out.Status, "expires_at": out.ExpiresAt}
-		if out.ReceiptID > 0 {
-			data["receipt_id"] = out.ReceiptID
-		}
-		return employeeToolResult(data)
+		return employeeToolResult(gitLabApprovalResult(out))
 	}
 	if out.Status != "SUCCESS" || out.ReceiptID < 1 {
 		return fail("GITLAB_PIPELINE_NOT_STARTED")
@@ -114,6 +110,14 @@ func (a *App) callGitLabTestDelivery(w http.ResponseWriter, req *http.Request, s
 	data := (*result.Records)[0]
 	data["asset_id"], data["pipeline_id"] = p.QwenPawProject, pipelineID
 	return employeeToolResult(data)
+}
+
+func gitLabApprovalResult(out Result) M {
+	data := M{"invocation_id": out.ID, "status": out.Status, "expires_at": out.ExpiresAt}
+	if out.ReceiptID > 0 {
+		data["receipt_id"] = out.ReceiptID
+	}
+	return data
 }
 
 func gitLabDeliveryCode(err error) string {

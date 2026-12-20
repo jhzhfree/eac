@@ -55,6 +55,7 @@ type Result struct {
 	Records           []map[string]any `json:"records,omitempty"`
 	CredentialVersion int              `json:"credentialVersion,omitempty"`
 	ReceiptID         int64            `json:"receiptId,omitempty"`
+	SourceChanged     bool             `json:"sourceChanged,omitempty"`
 }
 type receipt struct {
 	Result

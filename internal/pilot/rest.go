@@ -199,7 +199,7 @@ func (a *App) restRevision(m Manifest, x System) string {
 	}
 	return digest([]any{m, x, p.fingerprint()})
 }
-func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string) (*http.Response, error) {
+func (p *restProfile) request(ctx context.Context, method string, b contract.Request, who, id string, versionedSource bool) (*http.Response, error) {
 	if p.secret == "" || p.Disabled {
 		return nil, denied
 	}
@@ -243,6 +243,10 @@ func (p *restProfile) request(ctx context.Context, method string, b contract.Req
 		resp.Body.Close()
 		return nil, business
 	}
+	if versionedSource && resp.StatusCode == http.StatusConflict {
+		resp.Body.Close()
+		return nil, staleSource
+	}
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
 		resp.Body.Close()
 		return nil, downstream
@@ -250,7 +254,7 @@ func (p *restProfile) request(ctx context.Context, method string, b contract.Req
 	return resp, nil
 }
 func (p *restProfile) probe(ctx context.Context) error {
-	resp, e := p.request(ctx, "GET", contract.Request{Path: p.Health}, "", "")
+	resp, e := p.request(ctx, "GET", contract.Request{Path: p.Health}, "", "", false)
 	if e != nil {
 		return e
 	}
@@ -287,6 +291,13 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 			}
 			b.Query = url.Values{"branch": {branch}, "commit": {commit}}
 		}
+		if isGitLabTestChange(r) {
+			change, ok := gitLabChangeInput(args)
+			if !ok {
+				return nil, 0, invalid
+			}
+			b.Query = url.Values{"run_id": {change.RunID}, "base_sha": {change.Base}, "digest": {change.Digest()}}
+		}
 	} else {
 		var err error
 		b, err = s.Bind(args)
@@ -297,7 +308,7 @@ func (a *App) executeREST(ctx context.Context, p *restProfile, r Release, accoun
 	if authorize != nil && !authorize(ctx) {
 		return nil, 0, denied
 	}
-	resp, e := p.request(ctx, method, b, who, id)
+	resp, e := p.request(ctx, method, b, who, id, !lookup && isGitLabTestChange(r))
 	if e != nil {
 		return nil, 0, e
 	}
