@@ -506,12 +506,21 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		fail(w, unavailable)
 		return
 	}
-	p, e := a.identify(r, s)
+	service := r.PathValue("service")
+	var p Identity
+	if a.octopJira != nil && r.Pattern == "POST /mcp/{service}" && service == "jira" {
+		if r.URL.EscapedPath() != octopJiraPath || r.URL.RawQuery != "" {
+			fail(w, invalid)
+			return
+		}
+		p, e = a.octopJira.identify(r, s)
+	} else {
+		p, e = a.identify(r, s)
+	}
 	if e != nil {
 		a.reject(w, r, "anonymous", e)
 		return
 	}
-	service := r.PathValue("service")
 	var x Result
 	switch r.Pattern {
 	case "GET /v1/catalog/{service}":
@@ -610,6 +619,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		return
 	}
 	reply := M{"id": m.ID, "jsonrpc": "2.0"}
+	octop := s.Devices[p.ID].OctopEmployeeID > 0
 	switch m.Method {
 	case "initialize":
 		var init struct{ ProtocolVersion string }
@@ -618,10 +628,18 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		if init.ProtocolVersion == "2025-06-18" || init.ProtocolVersion == "2025-03-26" {
 			version = init.ProtocolVersion
 		}
-		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.1.0-dev"}, "capabilities": M{"tools": M{}, "resources": M{}, "prompts": M{}}}
+		capabilities := M{"tools": M{}}
+		if !octop {
+			capabilities["resources"], capabilities["prompts"] = M{}, M{}
+		}
+		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.1.0-dev"}, "capabilities": capabilities}
 	case "ping":
 		reply["result"] = M{}
 	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
+		if octop {
+			reply["error"] = M{"code": -32601, "message": "Method not found"}
+			break
+		}
 		result, e := a.assets(s, p, service, m.Method, m.Params)
 		if e != nil {
 			reply["error"] = M{"code": -32602, "message": e.Error()}
@@ -629,7 +647,11 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["result"] = result
 		}
 	case "tools/list":
-		reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
+		if octop {
+			reply["result"] = M{"tools": a.octopJiraTools(s, p)}
+		} else {
+			reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
+		}
 	case "tools/call":
 		var params struct {
 			Name      string
@@ -637,6 +659,10 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		}
 		if json.Unmarshal(m.Params, &params) != nil || !valid(params.Name) {
 			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
+			break
+		}
+		if octop {
+			reply["result"] = a.callOctopJira(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
 		rel := s.Releases[s.route(service+"/"+params.Name, p.ID)]

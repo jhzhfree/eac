@@ -1,0 +1,156 @@
+package pilot
+
+import (
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jhzhfree/eac/internal/iam"
+	"github.com/redis/go-redis/v9"
+)
+
+// TestOctopJiraLive starts EAC and a scoped Jira fixture, then runs Octop's real
+// workload issuer, private expert tools and admin endpoints against EAC over TLS.
+func TestOctopJiraLive(t *testing.T) {
+	checkout := os.Getenv("EAC_TEST_OCTOP_CHECKOUT")
+	cache := os.Getenv("EAC_TEST_REDIS")
+	if checkout == "" || cache == "" {
+		t.Skip("requires the Octop checkout and disposable Redis")
+	}
+	db := isolatedDB(t)
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	octopOrigin := "https://" + reserved.Addr().String()
+	reserved.Close()
+	secret := base64.RawURLEncoding.EncodeToString([]byte(iam.ID()))
+	secrets := map[string]string{"plat-key": iam.ID(), "fin-key": iam.ID()}
+	var mu sync.Mutex
+	observed := map[string]map[string]bool{}
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		project, subject := r.Header.Get("X-EAC-Project"), r.Header.Get("X-EAC-Subject")
+		key := r.URL.Query().Get("issue")
+		if r.Method != http.MethodGet || !strings.HasPrefix(subject, "octop-employee-") ||
+			secrets[strings.ToLower(project)+"-key"] == "" || bearer(r) != secrets[strings.ToLower(project)+"-key"] ||
+			r.URL.Query().Get("projectKey") != project || key != "" && !jiraIssueInProject(key, project) {
+			t.Errorf("Jira received a request outside its published employee and project scope")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		mu.Lock()
+		if observed[project] == nil {
+			observed[project] = map[string]bool{}
+		}
+		observed[project][subject] = true
+		mu.Unlock()
+		if key == "" {
+			key = project + "-42"
+		}
+		write(w, 200, M{"items": []M{{"subject": subject, "project": project, "issue_key": key,
+			"summary": project + " fixture issue", "status": "In Progress", "issue_type": "Task", "private": "excluded"}}})
+	}))
+	defer jira.Close()
+	gateway := httptest.NewUnstartedServer(nil)
+	defer gateway.Close()
+	app := App{
+		Origin: "https://" + gateway.Listener.Addr().String(), DB: db,
+		Cache:   redis.NewClient(&redis.Options{Addr: cache}),
+		Backend: &Backend{Zone: "desk", Environment: "test"}, Operators: map[string]Actor{},
+	}
+	defer app.Cache.Close()
+	if err := app.RegisterOctopJira(octopOrigin+"/identity", secret); err != nil {
+		t.Fatal(err)
+	}
+	registerJiraFixture(t, &app, jira, secrets)
+	environment := append(os.Environ(),
+		"OCTOP_EAC_TEST_ORIGIN="+octopOrigin, "OCTOP_EAC_TEST_GATEWAY="+app.Origin,
+		"OCTOP_EAC_TEST_STATUS_SECRET="+secret,
+	)
+	for _, role := range []string{"author", "operator", "reviewer"} {
+		key := iam.ID()
+		app.Operators[key] = Actor{ID: role, Role: role}
+		environment = append(environment, "OCTOP_EAC_TEST_"+strings.ToUpper(role)+"="+key)
+	}
+	gateway.Config.Handler = app.Handler(t.TempDir())
+	gateway.StartTLS()
+	app.octopJira.client.Transport = gateway.Client().Transport
+
+	certFile := filepath.Join(t.TempDir(), "localhost.crt")
+	keyFile := filepath.Join(filepath.Dir(certFile), "localhost.key")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(gateway.TLS.Certificates[0].PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	test := exec.CommandContext(t.Context(), "uv", "run", "--no-sync", "pytest", "-q", "-p", "no:cacheprovider", "tests/integration/test_eac_jira_live.py")
+	test.Dir = checkout
+	test.Env = append(environment, "OCTOP_EAC_TEST_CERT="+certFile, "OCTOP_EAC_TEST_KEY="+keyFile)
+	output, err := test.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Octop acceptance failed: %v\n%s", err, output)
+	}
+	t.Logf("Octop acceptance: %s", output)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(observed["PLAT"]) != 1 || len(observed["FIN"]) != 1 {
+		t.Fatalf("expected one distinct employee per Jira project: %v", observed)
+	}
+	for subject := range observed["PLAT"] {
+		if observed["FIN"][subject] {
+			t.Fatal("one employee reached both Jira accounts")
+		}
+	}
+}
+
+func registerJiraFixture(t *testing.T, app *App, upstream *httptest.Server, secrets map[string]string) {
+	t.Helper()
+	config, err := os.ReadFile("../../examples/jira/octop-connectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, _ := json.Marshal(secrets)
+	if err := app.RegisterREST(string(config), string(vault)); err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range app.rest["jira"].members {
+		account.Endpoint, account.backend.client = upstream.URL, upstream.Client()
+	}
+	version := 0
+	command := func(role string, c Command) M {
+		t.Helper()
+		c.Version, c.Reason = version, "isolated Jira acceptance"
+		out, err := app.change(t.Context(), Actor{role, role}, c)
+		if err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		version++
+		return out
+	}
+	command("author", Command{Action: "system", System: System{Code: "jira", Name: "Jira", Owner: "ops", Category: "tickets", Zone: "desk", Environment: "test"}})
+	data, err := os.ReadFile("../../examples/jira/octop-manifests.json")
+	var manifests []Manifest
+	if err != nil || json.Unmarshal(data, &manifests) != nil || len(manifests) != 2 {
+		t.Fatal("invalid Jira examples")
+	}
+	for _, manifest := range manifests {
+		id := command("author", Command{Action: "candidate", Manifest: manifest})["id"].(string)
+		command("reviewer", Command{Action: "approve", ID: id})
+		command("operator", Command{Action: "activate", ID: id})
+	}
+}

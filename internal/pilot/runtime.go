@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/redis/go-redis/v9"
-	"time"
 )
 
 type Identity struct {
@@ -56,8 +58,11 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	if e = a.admit(ctx, p.ID, key, r.Operation == "list" && ctx.Value(asyncKey{}) != true); e != nil {
 		return out, e
 	}
+	d := s.Devices[p.ID]
 	who := p.ID
-	if p.Delegate != "" {
+	if d.OctopEmployeeID > 0 {
+		who = "octop-employee-" + strconv.FormatInt(d.OctopEmployeeID, 10)
+	} else if p.Delegate != "" {
 		who = p.Delegate
 	}
 	hash := digest([]any{in, p.Delegate, g.Account, r.ID})
@@ -70,7 +75,10 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	id := iam.ID()
 	var stored string
 	// An accepted call survives disconnects. On duplicate only return the original receipt.
-	info := M{"platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
+	info := M{"platform": d.Platform, "app": d.App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
+	if d.OctopEmployeeID > 0 {
+		info["employeeId"], info["agentId"] = d.OctopEmployeeID, d.Agent
+	}
 	e = a.DB.QueryRow(ctx, `WITH reserved AS (
  INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status)
  VALUES($1,$2,$3,$4,$5,$6,$7,'RUNNING') ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest
@@ -139,6 +147,9 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	}
 	latest, current, _, ok := s.permit(p.ID, key, "invoke", p.Delegate, time.Now().Unix())
 	if !ok || s.PolicyID != policy || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
+		return denied
+	}
+	if s.Devices[p.ID].OctopEmployeeID > 0 && in.args["asset_id"] != a.project(s, r, g.Account) {
 		return denied
 	}
 	check := func(c context.Context) bool {
