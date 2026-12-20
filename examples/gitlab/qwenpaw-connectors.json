@@ -1,0 +1,20 @@
+{
+  "gitlab": {
+    "endpoint": "https://gitlab-adapter.example.com",
+    "network": "192.0.2.10/32",
+    "account": "plat-gitlab",
+    "project": "101",
+    "version": "v1",
+    "health": "/health",
+    "auth": "bearer",
+    "secretRef": "plat-gitlab-key",
+    "readOnly": true,
+    "routes": {
+      "GET /projects/{projectId}": "",
+      "GET /projects/{projectId}/merge-requests": "",
+      "GET /projects/{projectId}/merge-requests/{iid}": "",
+      "GET /projects/{projectId}/pipelines": ""
+    },
+    "accounts": {"fin-gitlab": {"project": "202", "secretRef": "fin-gitlab-key"}}
+  }
+}

@@ -113,6 +113,7 @@ type App struct {
 	StorageKey                                      string
 	auth                                            auth
 	octopJira, octopOA, qwenPawJira, qwenPawOA      *workloadAuth
+	qwenPawGitLab                                   *workloadAuth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client

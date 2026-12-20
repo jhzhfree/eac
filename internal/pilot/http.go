@@ -660,6 +660,8 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 	case "tools/list":
 		if employee && service == "oa" {
 			reply["result"] = M{"tools": a.employeeOATools(s, p)}
+		} else if employee && service == "gitlab" {
+			reply["result"] = M{"tools": a.employeeGitLabTools(s, p)}
 		} else if employee {
 			reply["result"] = M{"tools": a.employeeJiraTools(s, p)}
 		} else {
@@ -676,6 +678,10 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		}
 		if employee && service == "oa" {
 			reply["result"] = a.callEmployeeOA(w, r, s, p, params.Name, params.Arguments)
+			break
+		}
+		if employee && service == "gitlab" {
+			reply["result"] = a.callEmployeeGitLab(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
 		if employee {

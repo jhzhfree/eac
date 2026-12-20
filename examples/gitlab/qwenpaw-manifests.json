@@ -1,0 +1,121 @@
+[
+  {
+    "System": "gitlab",
+    "Service": "gitlab",
+    "Tool": "get_gitlab_project",
+    "Description": "Read the authorized GitLab project summary",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true}
+      },
+      "outputs": {
+        "path": {"type": "string", "path": "path"},
+        "name": {"type": "string", "path": "name"},
+        "default_branch": {"type": "string", "path": "default_branch"},
+        "archived": {"type": "boolean", "path": "archived"}
+      }
+    }
+  },
+  {
+    "System": "gitlab",
+    "Service": "gitlab",
+    "Tool": "list_gitlab_merge_requests",
+    "Description": "List merge requests for the authorized GitLab project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}/merge-requests",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "page": {"type": "integer", "in": "query", "target": "page", "default": "1"},
+        "state": {"type": "string", "in": "query", "target": "state", "default": "opened"}
+      },
+      "outputs": {
+        "page": {"type": "integer", "path": "page"},
+        "has_more": {"type": "boolean", "path": "has_more"},
+        "merge_requests": {
+          "type": "array",
+          "path": "merge_requests",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "iid": {"type": "string"},
+                "title": {"type": "string"},
+                "state": {"type": "string"},
+                "updated_at": {"type": "string"}
+              },
+              "required": ["iid", "title", "state", "updated_at"]
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "System": "gitlab",
+    "Service": "gitlab",
+    "Tool": "get_gitlab_merge_request",
+    "Description": "Read one merge request from the authorized GitLab project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}/merge-requests/{iid}",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "iid": {"type": "string", "in": "path", "target": "iid", "required": true}
+      },
+      "outputs": {
+        "iid": {"type": "string", "path": "iid"},
+        "title": {"type": "string", "path": "title"},
+        "state": {"type": "string", "path": "state"},
+        "updated_at": {"type": "string", "path": "updated_at"},
+        "source_branch": {"type": "string", "path": "source_branch"},
+        "target_branch": {"type": "string", "path": "target_branch"},
+        "draft": {"type": "boolean", "path": "draft"}
+      }
+    }
+  },
+  {
+    "System": "gitlab",
+    "Service": "gitlab",
+    "Tool": "list_gitlab_pipelines",
+    "Description": "List pipelines for the authorized GitLab project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/projects/{projectId}/pipelines",
+      "inputs": {
+        "asset_id": {"type": "string", "in": "path", "target": "projectId", "required": true},
+        "page": {"type": "integer", "in": "query", "target": "page", "default": "1"},
+        "status": {"type": "string", "in": "query", "target": "status"},
+        "ref": {"type": "string", "in": "query", "target": "ref"}
+      },
+      "outputs": {
+        "page": {"type": "integer", "path": "page"},
+        "has_more": {"type": "boolean", "path": "has_more"},
+        "pipelines": {
+          "type": "array",
+          "path": "pipelines",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "ref": {"type": "string"},
+                "status": {"type": "string"},
+                "updated_at": {"type": "string"}
+              },
+              "required": ["id", "ref", "status", "updated_at"]
+            }
+          }
+        }
+      }
+    }
+  }
+]

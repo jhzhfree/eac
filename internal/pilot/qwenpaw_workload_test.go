@@ -51,15 +51,18 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 	if err := app.RegisterQwenPaw(origin+"/identity", secret); err != nil {
 		t.Fatal(err)
 	}
-	vault := map[string]string{"plat-key": iam.ID(), "fin-key": iam.ID(), "plat-oa-key": iam.ID(), "fin-oa-key": iam.ID()}
+	vault := map[string]string{
+		"plat-key": iam.ID(), "fin-key": iam.ID(), "plat-oa-key": iam.ID(), "fin-oa-key": iam.ID(),
+		"plat-gitlab-key": iam.ID(), "fin-gitlab-key": iam.ID(),
+	}
 	examples, err := filepath.Abs("../../examples")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(t.TempDir(), "subjects.json")
 	profiles := map[string]json.RawMessage{}
-	for _, service := range []string{"jira", "oa"} {
-		data, err := os.ReadFile(filepath.Join(examples, service, "octop-connectors.json"))
+	for service, platform := range map[string]string{"jira": "octop", "oa": "octop", "gitlab": "qwenpaw"} {
+		data, err := os.ReadFile(filepath.Join(examples, service, platform+"-connectors.json"))
 		if err != nil || json.Unmarshal(data, &profiles) != nil {
 			t.Fatalf("unable to load %s connector fixture", service)
 		}
@@ -69,6 +72,7 @@ func qwenPawAcceptance(t *testing.T, checkout, cache, python string, processing 
 	if app.RegisterREST(string(config), string(credentials)) != nil {
 		t.Fatal("invalid REST fixtures")
 	}
+	registerQwenPawGitLabFixture(t, &app, vault, fixture)
 	var mu sync.Mutex
 	observed := map[string]map[string]bool{"jira": {}, "oa": {}}
 	type order struct {

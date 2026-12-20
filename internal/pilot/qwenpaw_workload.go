@@ -15,7 +15,7 @@ var (
 	qwenPawUser   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// RegisterQwenPaw enables separate audiences for the Hub's Jira and OA tools.
+// RegisterQwenPaw enables separate audiences for the Hub's business tools.
 func (a *App) RegisterQwenPaw(issuer, secret string) error {
 	jira, err := a.newWorkloadAuth(issuer, secret, "/mcp/qwenpaw/jira", qwenPawClient, false)
 	if err != nil {
@@ -25,7 +25,11 @@ func (a *App) RegisterQwenPaw(issuer, secret string) error {
 	if err != nil {
 		return err
 	}
-	a.qwenPawJira, a.qwenPawOA = jira, oa
+	gitlab, err := a.newWorkloadAuth(issuer, secret, "/mcp/qwenpaw/gitlab", qwenPawClient, false)
+	if err != nil {
+		return err
+	}
+	a.qwenPawJira, a.qwenPawOA, a.qwenPawGitLab = jira, oa, gitlab
 	return nil
 }
 
@@ -33,6 +37,8 @@ func (a *App) qwenPawAuth(service string) *workloadAuth {
 	switch service {
 	case "jira":
 		return a.qwenPawJira
+	case "gitlab":
+		return a.qwenPawGitLab
 	case "oa":
 		return a.qwenPawOA
 	default:
