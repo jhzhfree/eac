@@ -10,6 +10,8 @@
 
 [Octop 私人专家接入 OA](docs/octop-oa.md) 提供工单查询、审批处理、执行回执和断线对账的配置与验收步骤。
 
+[QwenPaw Hub 接入 EAC](docs/qwenpaw-hub.md) 提供员工工作负载登记、Jira 和 OA 查询授权，以及隔离联调步骤。
+
 ## P5.13 · V1.1 开发版
 
 [P5.13 · MCP 流式响应、跨区联邦与写审批](docs/P5.13-connectors.md) 支持上游 SSE、工具目录分页、区域 Worker 发现与执行、R2 写审批及回执关联。独立多主机与客户实机验收单列。

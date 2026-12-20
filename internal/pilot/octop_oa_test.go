@@ -28,7 +28,7 @@ func TestOctopOALive(t *testing.T) {
 		Backend: &Backend{Zone: "desk", Environment: "test", Writes: true}, Operators: map[string]Actor{},
 	}
 	defer app.Cache.Close()
-	octopOrigin := reserveOctopOrigin(t)
+	octopOrigin := reserveWorkloadOrigin(t)
 	secret := base64.RawURLEncoding.EncodeToString([]byte(iam.ID()))
 	if err := app.RegisterOctopOA(octopOrigin+"/identity", secret); err != nil {
 		t.Fatal(err)

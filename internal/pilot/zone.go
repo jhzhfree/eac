@@ -111,5 +111,7 @@ func (a *App) stillAllowed(ctx context.Context, p Identity, r Release, gid, poli
 		return false
 	}
 	now, g, _, ok := s.permit(p.ID, r.key(), "invoke", p.Delegate, time.Now().Unix())
-	return ok && now.ID == r.ID && g == gid && a.current(&s, r) && a.octopOAActive(ctx, p, s.Devices[p.ID]) == nil
+	d := s.Devices[p.ID]
+	return ok && now.ID == r.ID && g == gid && a.current(&s, r) &&
+		a.octopOAActive(ctx, p, d) == nil && a.qwenPawActive(ctx, p, d, r) == nil
 }

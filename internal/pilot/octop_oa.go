@@ -30,8 +30,11 @@ var (
 	oaVersionChanged = errors.New("OA_WORK_ORDER_VERSION_CHANGED")
 )
 
-func (a *App) octopOAGrant(s State, p Identity, tool, action string) (Release, string) {
+func (a *App) employeeOAGrant(s State, p Identity, tool, action string) (Release, string) {
 	if tool != oaReadTool && tool != oaSubmitTool {
+		return Release{}, ""
+	}
+	if tool == oaSubmitTool && s.Devices[p.ID].QwenPawEmployeeID != "" {
 		return Release{}, ""
 	}
 	r, _, grant, ok := s.permit(p.ID, "oa/"+tool, action, "", time.Now().Unix())
@@ -49,19 +52,19 @@ func (a *App) octopOAGrant(s State, p Identity, tool, action string) (Release, s
 	return r, project
 }
 
-func (a *App) octopOATools(s State, p Identity) []M {
+func (a *App) employeeOATools(s State, p Identity) []M {
 	tools := []M{}
 	for _, tool := range a.catalog(s, p, "oa", nil) {
 		name := tool["name"].(string)
-		if _, project := a.octopOAGrant(s, p, name, "discover"); project == "" {
+		if _, project := a.employeeOAGrant(s, p, name, "discover"); project == "" {
 			continue
 		}
-		_, project := a.octopOAGrant(s, p, name, "invoke")
+		_, project := a.employeeOAGrant(s, p, name, "invoke")
 		delete(tool, "outputSchema")
 		tool["_meta"].(M)["eac/oaProject"] = project
 		tools = append(tools, tool)
 	}
-	if _, project := a.octopOAGrant(s, p, oaSubmitTool, "invoke"); project != "" {
+	if _, project := a.employeeOAGrant(s, p, oaSubmitTool, "invoke"); project != "" {
 		tools = append(tools, M{
 			"name": oaStatusTool, "description": "Check your processing request and reconcile a missing receipt",
 			"annotations": M{"readOnlyHint": true}, "_meta": M{"eac/oaProject": project},
@@ -72,7 +75,7 @@ func (a *App) octopOATools(s State, p Identity) []M {
 	return tools
 }
 
-func (a *App) callOctopOA(w http.ResponseWriter, req *http.Request, s State, p Identity, name string, raw json.RawMessage) M {
+func (a *App) callEmployeeOA(w http.ResponseWriter, req *http.Request, s State, p Identity, name string, raw json.RawMessage) M {
 	ctx := req.Context()
 	failure := func(code string) M {
 		if a.event(ctx, p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": code}) != nil {
@@ -82,6 +85,9 @@ func (a *App) callOctopOA(w http.ResponseWriter, req *http.Request, s State, p I
 	}
 	if !contract.Unique(raw, false) {
 		return failure("INVALID_ARGUMENT")
+	}
+	if s.Devices[p.ID].QwenPawEmployeeID != "" && name != oaReadTool {
+		return failure("OA_ACCESS_DENIED")
 	}
 	var out Result
 	var err error
@@ -94,7 +100,7 @@ func (a *App) callOctopOA(w http.ResponseWriter, req *http.Request, s State, p I
 		}
 		out, err = a.status(ctx, p, query.ID)
 	} else {
-		r, project := a.octopOAGrant(s, p, name, "invoke")
+		r, project := a.employeeOAGrant(s, p, name, "invoke")
 		if project == "" {
 			return failure("OA_ACCESS_DENIED")
 		}
@@ -173,7 +179,7 @@ func (a *App) validateNewOAApplication(ctx context.Context, s State, p Identity,
 	if found, err := exists(); err != nil || found {
 		return err
 	}
-	r, assigned := a.octopOAGrant(s, p, oaReadTool, "invoke")
+	r, assigned := a.employeeOAGrant(s, p, oaReadTool, "invoke")
 	if assigned != project {
 		return denied
 	}

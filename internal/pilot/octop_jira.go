@@ -20,7 +20,7 @@ var (
 	jiraIssueKey   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$`)
 )
 
-func (a *App) octopJiraGrant(s State, p Identity, tool, action string) (Release, string) {
+func (a *App) employeeJiraGrant(s State, p Identity, tool, action string) (Release, string) {
 	if tool != jiraIssueTool && tool != jiraListTool {
 		return Release{}, ""
 	}
@@ -35,17 +35,17 @@ func (a *App) octopJiraGrant(s State, p Identity, tool, action string) (Release,
 	return r, project
 }
 
-func (a *App) octopJiraTools(s State, p Identity) []M {
+func (a *App) employeeJiraTools(s State, p Identity) []M {
 	tools := []M{}
 	for _, tool := range a.catalog(s, p, "jira", nil) {
 		name := tool["name"].(string)
-		if _, project := a.octopJiraGrant(s, p, name, "discover"); project == "" {
+		if _, project := a.employeeJiraGrant(s, p, name, "discover"); project == "" {
 			continue
 		}
-		_, invoke := a.octopJiraGrant(s, p, name, "invoke")
+		_, invoke := a.employeeJiraGrant(s, p, name, "invoke")
 		meta := tool["_meta"].(M)
-		delete(tool, "outputSchema") // Octop's Jira response has its own shape.
-		// These fields let Octop's existing Jira administration and chat verify the project grant.
+		delete(tool, "outputSchema") // The employee tools return projected issue summaries.
+		// Existing Hub clients use this metadata to discover their granted projects.
 		meta["io.enterprisemcp/invocationGranted"] = invoke != ""
 		if invoke != "" {
 			meta["io.enterprisemcp/jiraProjectGrants"] = []string{invoke}
@@ -55,7 +55,7 @@ func (a *App) octopJiraTools(s State, p Identity) []M {
 	return tools
 }
 
-func (a *App) callOctopJira(w http.ResponseWriter, req *http.Request, s State, p Identity, tool string, raw json.RawMessage) M {
+func (a *App) callEmployeeJira(w http.ResponseWriter, req *http.Request, s State, p Identity, tool string, raw json.RawMessage) M {
 	ctx := req.Context()
 	failure := func(code string) M {
 		if a.event(ctx, p.ID, "reject", w.Header().Get("X-Trace-Id"), M{"reason": code}) != nil {
@@ -63,7 +63,7 @@ func (a *App) callOctopJira(w http.ResponseWriter, req *http.Request, s State, p
 		}
 		return M{"isError": true, "content": []M{{"type": "text", "text": code}}, "structuredContent": M{"code": code}}
 	}
-	r, project := a.octopJiraGrant(s, p, tool, "invoke")
+	r, project := a.employeeJiraGrant(s, p, tool, "invoke")
 	var args struct {
 		Project string `json:"asset_id"`
 		Issue   string `json:"issue_key"`
@@ -80,7 +80,7 @@ func (a *App) callOctopJira(w http.ResponseWriter, req *http.Request, s State, p
 	if out.ID != "" {
 		w.Header().Set("X-Trace-Id", out.ID)
 	}
-	if err == denied || err == business {
+	if err == denied || err == business || err == unauthorized {
 		return failure("ASSET_UNAVAILABLE")
 	}
 	if err != nil || out.Status != "SUCCESS" || out.Records == nil {

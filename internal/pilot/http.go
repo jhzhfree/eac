@@ -65,7 +65,7 @@ func (a *App) Handler(static string) http.Handler {
 	for _, path := range []string{"GET /admin/v1/silences", "POST /admin/v1/silences", "POST /admin/v1/review-impact", "POST /admin/v1/federations", "POST /admin/v1/imports/operations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/deliveries", "POST /admin/v1/deliveries", "POST /admin/v1/deliveries/resolve", "POST /admin/v1/deliveries/resolve-batch", "GET /admin/v1/notifications", "POST /admin/v1/notifications", "GET /admin/v1/workers", "GET /admin/v1/lease-health", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
-	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
+	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}", qwenPawMCP} {
 		mux.HandleFunc(path, a.runtime)
 	}
 	mux.HandleFunc("GET /mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(405) })
@@ -508,12 +508,23 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 	}
 	service := r.PathValue("service")
 	var p Identity
-	if auth := a.octopAuth(service); auth != nil && r.Pattern == "POST /mcp/{service}" {
+	if r.Pattern == qwenPawMCP {
+		auth := a.qwenPawAuth(service)
+		if auth == nil {
+			fail(w, denied)
+			return
+		}
 		if r.URL.EscapedPath() != auth.path || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			fail(w, invalid)
 			return
 		}
-		p, e = auth.identify(a, r, s, service)
+		p, e = auth.identifyQwenPaw(r, s)
+	} else if auth := a.octopAuth(service); auth != nil && r.Pattern == "POST /mcp/{service}" {
+		if r.URL.EscapedPath() != auth.path || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			fail(w, invalid)
+			return
+		}
+		p, e = auth.identifyOctop(a, r, s, service)
 	} else {
 		p, e = a.identify(r, s)
 	}
@@ -559,7 +570,7 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /v1/status/{id}":
 		x, e = a.status(ctx, p, r.PathValue("id"))
-	case "POST /mcp/{service}":
+	case "POST /mcp/{service}", qwenPawMCP:
 		a.rpc(w, r, s, p, service)
 		return
 	default:
@@ -619,7 +630,7 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 		return
 	}
 	reply := M{"id": m.ID, "jsonrpc": "2.0"}
-	octop := s.Devices[p.ID].OctopEmployeeID > 0
+	employee := s.Devices[p.ID].externalWorkload()
 	switch m.Method {
 	case "initialize":
 		var init struct{ ProtocolVersion string }
@@ -629,14 +640,14 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			version = init.ProtocolVersion
 		}
 		capabilities := M{"tools": M{}}
-		if !octop {
+		if !employee {
 			capabilities["resources"], capabilities["prompts"] = M{}, M{}
 		}
 		reply["result"] = M{"protocolVersion": version, "serverInfo": M{"name": "eac", "version": "1.1.0-dev"}, "capabilities": capabilities}
 	case "ping":
 		reply["result"] = M{}
 	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
-		if octop {
+		if employee {
 			reply["error"] = M{"code": -32601, "message": "Method not found"}
 			break
 		}
@@ -647,10 +658,10 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["result"] = result
 		}
 	case "tools/list":
-		if octop && service == "oa" {
-			reply["result"] = M{"tools": a.octopOATools(s, p)}
-		} else if octop {
-			reply["result"] = M{"tools": a.octopJiraTools(s, p)}
+		if employee && service == "oa" {
+			reply["result"] = M{"tools": a.employeeOATools(s, p)}
+		} else if employee {
+			reply["result"] = M{"tools": a.employeeJiraTools(s, p)}
 		} else {
 			reply["result"] = M{"tools": a.catalog(s, p, service, nil)}
 		}
@@ -663,12 +674,12 @@ func (a *App) rpc(w http.ResponseWriter, r *http.Request, s State, p Identity, s
 			reply["error"] = M{"code": -32602, "message": "INVALID_ARGUMENT"}
 			break
 		}
-		if octop && service == "oa" {
-			reply["result"] = a.callOctopOA(w, r, s, p, params.Name, params.Arguments)
+		if employee && service == "oa" {
+			reply["result"] = a.callEmployeeOA(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
-		if octop {
-			reply["result"] = a.callOctopJira(w, r, s, p, params.Name, params.Arguments)
+		if employee {
+			reply["result"] = a.callEmployeeJira(w, r, s, p, params.Name, params.Arguments)
 			break
 		}
 		rel := s.Releases[s.route(service+"/"+params.Name, p.ID)]

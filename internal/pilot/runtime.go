@@ -16,6 +16,7 @@ type Identity struct {
 	ID, Delegate, Stamp string
 	Until               int64
 	OctopGeneration     string `json:",omitempty"`
+	QwenPawGeneration   string `json:",omitempty"`
 }
 
 func (p Identity) valid(s State) bool {
@@ -26,6 +27,9 @@ func (p Identity) valid(s State) bool {
 func (p Identity) subject(d Device) string {
 	if d.OctopEmployeeID > 0 {
 		return "octop-employee-" + strconv.FormatInt(d.OctopEmployeeID, 10)
+	}
+	if d.QwenPawEmployeeID != "" {
+		return "qwenpaw-employee-" + d.QwenPawEmployeeID
 	}
 	if p.Delegate != "" {
 		return p.Delegate
@@ -83,6 +87,8 @@ func (a *App) callSnapshot(ctx context.Context, s State, p Identity, key string,
 	info := M{"platform": d.Platform, "app": d.App, "policy": s.PolicyID, "key": key, "revision": r.ID, "grant": gid, "delegate": p.Delegate, "account": g.Account, "traceId": id}
 	if d.OctopEmployeeID > 0 {
 		info["employeeId"], info["agentId"] = d.OctopEmployeeID, d.Agent
+	} else if d.QwenPawEmployeeID != "" {
+		info["employeeId"], info["hubInstance"] = d.QwenPawEmployeeID, d.Agent
 	}
 	e = a.DB.QueryRow(ctx, `WITH reserved AS (
  INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status)
@@ -154,8 +160,12 @@ func (a *App) dispatch(ctx context.Context, p Identity, key, gid string, g Grant
 	if !ok || s.PolicyID != policy || latest.ID != r.ID || !a.current(&s, r) || gid != current || !p.valid(s) {
 		return denied
 	}
-	if s.Devices[p.ID].OctopEmployeeID > 0 && in.args["asset_id"] != a.project(s, r, g.Account) {
+	d := s.Devices[p.ID]
+	if d.externalWorkload() && in.args["asset_id"] != a.project(s, r, g.Account) {
 		return denied
+	}
+	if err := a.qwenPawActive(ctx, p, d, r); err != nil {
+		return err
 	}
 	check := func(c context.Context) bool {
 		if fence != 0 {

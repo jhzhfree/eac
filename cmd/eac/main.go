@@ -89,6 +89,13 @@ func main() {
 			log.Fatal("invalid Octop OA identity configuration")
 		}
 	}
+	qwenPawIssuer, qwenPawPolicy := os.Getenv("EAC_QWENPAW_ISSUER"), os.Getenv("EAC_QWENPAW_STATUS_SECRET_FILE")
+	if qwenPawIssuer != "" || qwenPawPolicy != "" {
+		secret, err := os.ReadFile(qwenPawPolicy)
+		if err != nil || a.RegisterQwenPaw(qwenPawIssuer, strings.TrimSpace(string(secret))) != nil {
+			log.Fatal("invalid QwenPaw identity configuration")
+		}
+	}
 	if path := os.Getenv("EAC_REVIEW_POLICY_FILE"); path != "" && a.LoadReviewPolicy(path) != nil {
 		log.Fatal("invalid review policy")
 	}

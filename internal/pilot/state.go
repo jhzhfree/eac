@@ -23,6 +23,7 @@ type Device struct {
 	RequireProof                                               bool   `json:",omitempty"`
 	OctopEmployeeID                                            int64  `json:"octopEmployeeId,omitempty"`
 	OctopService                                               string `json:"octopService,omitempty"`
+	QwenPawEmployeeID                                          string `json:"qwenpawEmployeeId,omitempty"`
 	Agent, App, Platform, Organization, Owner, Client, Subject string
 	Credential                                                 iam.Credential
 }
@@ -111,7 +112,7 @@ type App struct {
 	providerTransport                               http.RoundTripper
 	StorageKey                                      string
 	auth                                            auth
-	octopJira, octopOA                              *octopWorkloadAuth
+	octopJira, octopOA, qwenPawJira, qwenPawOA      *workloadAuth
 	slots                                           slots
 	DB                                              *pgxpool.Pool
 	Cache                                           *redis.Client
@@ -148,7 +149,10 @@ func valid(ss ...string) bool {
 }
 func (m Manifest) key() string { return m.Service + "/" + m.Tool }
 func (d Device) ready() bool {
-	return d.OctopEmployeeID > 0 || d.Credential.PublicKey != "" && d.Credential.Challenge == "" && d.Credential.KeyHash != ""
+	return d.OctopEmployeeID > 0 || d.QwenPawEmployeeID != "" || d.Credential.PublicKey != "" && d.Credential.Challenge == "" && d.Credential.KeyHash != ""
+}
+func (d Device) externalWorkload() bool {
+	return d.OctopEmployeeID != 0 || d.QwenPawEmployeeID != ""
 }
 func (d Device) octopService() string {
 	if d.OctopService == "" {
@@ -447,7 +451,7 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		}
 		if x.OctopEmployeeID != 0 {
 			auth := a.octopAuth(x.octopService())
-			if auth == nil || x.OctopEmployeeID < 1 || x.Platform != "octop" || x.RequireProof != auth.proofRequired ||
+			if auth == nil || x.OctopEmployeeID < 1 || x.QwenPawEmployeeID != "" || x.Platform != "octop" || x.RequireProof != auth.proofRequired ||
 				!octopClient.MatchString(x.Client) || x.Subject != x.Client {
 				return nil, invalid
 			}
@@ -458,12 +462,21 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if x.OctopService != "" {
 			return nil, invalid
 		}
+		if x.QwenPawEmployeeID != "" {
+			if a.qwenPawJira == nil || x.Platform != "qwenpaw" || x.RequireProof ||
+				!qwenPawClient.MatchString(x.Client) || x.Client != qwenPawClientFor(x.QwenPawEmployeeID) || x.Subject != x.Client {
+				return nil, invalid
+			}
+			x.Credential = iam.Credential{}
+			s.Devices[id] = x
+			return out, nil
+		}
 		var invite string
 		x.Credential, invite = iam.Invite(now)
 		s.Devices[id] = x
 		out["invitation"] = invite
 	case "start", "finish", "rotate", "revokeKey":
-		if d.App == "" || d.OctopEmployeeID != 0 || s.Blocked["device/"+id] {
+		if d.App == "" || d.externalWorkload() || s.Blocked["device/"+id] {
 			return nil, denied
 		}
 		var secret string
@@ -539,7 +552,8 @@ func (a *App) applyOne(s *State, u Actor, c Command, now time.Time) (M, error) {
 		if rel.Source != "" && (a.sources[rel.Source] == nil || x.Account != a.sources[rel.Source].Account) {
 			return nil, denied
 		}
-		if rel.Operation == "submit" && !s.Devices[x.Instance].RequireProof {
+		device := s.Devices[x.Instance]
+		if rel.Operation == "submit" && !device.RequireProof || device.QwenPawEmployeeID != "" && rel.Operation != "list" {
 			return nil, denied
 		}
 		if !ok || !s.Devices[x.Instance].ready() || !s.live(rel, x.Instance) || x.Expires <= now.Unix() || x.Action != "discover" && x.Action != "invoke" && x.Action != "both" || rel.Operation != "list" && !account.Write {

@@ -28,7 +28,7 @@ func TestOctopJiraLive(t *testing.T) {
 		t.Skip("requires the Octop checkout and disposable Redis")
 	}
 	db := isolatedDB(t)
-	octopOrigin := reserveOctopOrigin(t)
+	octopOrigin := reserveWorkloadOrigin(t)
 	secret := base64.RawURLEncoding.EncodeToString([]byte(iam.ID()))
 	secrets := map[string]string{"plat-key": iam.ID(), "fin-key": iam.ID()}
 	var mu sync.Mutex
@@ -81,7 +81,7 @@ func TestOctopJiraLive(t *testing.T) {
 	}
 }
 
-func reserveOctopOrigin(t *testing.T) string {
+func reserveWorkloadOrigin(t *testing.T) string {
 	t.Helper()
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -93,18 +93,28 @@ func reserveOctopOrigin(t *testing.T) string {
 
 func runOctopAcceptance(t *testing.T, app *App, gateway *httptest.Server, checkout, octopOrigin, secret, filename string) {
 	t.Helper()
-	environment := append(os.Environ(),
-		"OCTOP_EAC_TEST_ORIGIN="+octopOrigin, "OCTOP_EAC_TEST_GATEWAY="+app.Origin,
-		"OCTOP_EAC_TEST_STATUS_SECRET="+secret,
+	test := exec.CommandContext(t.Context(), "uv", "run", "--no-sync", "pytest", "-q", "--tb=short", "--show-capture=no", "-p", "no:cacheprovider", "tests/integration/"+filename)
+	test.Dir = checkout
+	runWorkloadAcceptance(t, app, gateway, test, "OCTOP_EAC_TEST_", octopOrigin, secret)
+}
+
+func runWorkloadAcceptance(t *testing.T, app *App, gateway *httptest.Server, test *exec.Cmd, prefix, origin, secret string) {
+	t.Helper()
+	if test.Env == nil {
+		test.Env = os.Environ()
+	}
+	test.Env = append(test.Env,
+		prefix+"ORIGIN="+origin, prefix+"GATEWAY="+app.Origin,
+		prefix+"STATUS_SECRET="+secret,
 	)
 	for _, role := range []string{"author", "operator", "reviewer"} {
 		key := iam.ID()
 		app.Operators[key] = Actor{ID: role, Role: role}
-		environment = append(environment, "OCTOP_EAC_TEST_"+strings.ToUpper(role)+"="+key)
+		test.Env = append(test.Env, prefix+strings.ToUpper(role)+"="+key)
 	}
 	gateway.Config.Handler = app.Handler(t.TempDir())
 	gateway.StartTLS()
-	for _, auth := range []*octopWorkloadAuth{app.octopJira, app.octopOA} {
+	for _, auth := range []*workloadAuth{app.octopJira, app.octopOA, app.qwenPawJira, app.qwenPawOA} {
 		if auth != nil {
 			auth.client.Transport = gateway.Client().Transport
 		}
@@ -122,14 +132,12 @@ func runOctopAcceptance(t *testing.T, app *App, gateway *httptest.Server, checko
 	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	test := exec.CommandContext(t.Context(), "uv", "run", "--no-sync", "pytest", "-q", "--tb=short", "--show-capture=no", "-p", "no:cacheprovider", "tests/integration/"+filename)
-	test.Dir = checkout
-	test.Env = append(environment, "OCTOP_EAC_TEST_CERT="+certFile, "OCTOP_EAC_TEST_KEY="+keyFile)
+	test.Env = append(test.Env, prefix+"CERT="+certFile, prefix+"KEY="+keyFile)
 	output, err := test.CombinedOutput()
 	if err != nil {
-		t.Fatalf("Octop acceptance failed: %v\n%s", err, output)
+		t.Fatalf("workload acceptance failed: %v\n%s", err, output)
 	}
-	t.Logf("Octop acceptance: %s", output)
+	t.Logf("workload acceptance: %s", output)
 }
 
 func registerOctopFixture(t *testing.T, app *App, upstream *httptest.Server, secrets map[string]string, service string) {

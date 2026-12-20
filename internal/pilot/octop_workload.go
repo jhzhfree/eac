@@ -25,20 +25,21 @@ const (
 )
 
 var (
-	octopClient     = regexp.MustCompile(`^octop-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-	octopGeneration = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	octopClient        = regexp.MustCompile(`^octop-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	workloadGeneration = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-type octopWorkloadAuth struct {
+type workloadAuth struct {
 	issuer, audience, policySecret, path string
 	proofRequired                        bool
+	clientID                             *regexp.Regexp
 	client                               *http.Client
 	verifier                             *oidc.IDTokenVerifier
 }
 
 // RegisterOctopJira trusts a single Octop issuer for the read-only Jira MCP endpoint.
 func (a *App) RegisterOctopJira(issuer, secret string) error {
-	auth, err := a.octopWorkload(issuer, secret, octopJiraPath, false)
+	auth, err := a.newWorkloadAuth(issuer, secret, octopJiraPath, octopClient, false)
 	if err == nil {
 		a.octopJira = auth
 	}
@@ -47,14 +48,14 @@ func (a *App) RegisterOctopJira(issuer, secret string) error {
 
 // RegisterOctopOA confines employee write requests to a proof-bound OA audience.
 func (a *App) RegisterOctopOA(issuer, secret string) error {
-	auth, err := a.octopWorkload(issuer, secret, octopOAPath, true)
+	auth, err := a.newWorkloadAuth(issuer, secret, octopOAPath, octopClient, true)
 	if err == nil {
 		a.octopOA = auth
 	}
 	return err
 }
 
-func (a *App) octopAuth(service string) *octopWorkloadAuth {
+func (a *App) octopAuth(service string) *workloadAuth {
 	switch service {
 	case "jira":
 		return a.octopJira
@@ -65,7 +66,7 @@ func (a *App) octopAuth(service string) *octopWorkloadAuth {
 	}
 }
 
-func (a *App) octopWorkload(issuer, secret, path string, proofRequired bool) (*octopWorkloadAuth, error) {
+func (a *App) newWorkloadAuth(issuer, secret, path string, clientID *regexp.Regexp, proofRequired bool) (*workloadAuth, error) {
 	issuerURL, err := url.Parse(issuer)
 	if err != nil || !httpsEndpoint(issuerURL) || !strings.HasSuffix(issuerURL.Path, "/identity") {
 		return nil, invalid
@@ -85,9 +86,9 @@ func (a *App) octopWorkload(issuer, secret, path string, proofRequired bool) (*o
 	}
 	audience := a.Origin + path
 	keys := oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), client), issuer+"/.well-known/jwks.json")
-	return &octopWorkloadAuth{
+	return &workloadAuth{
 		issuer: issuer, audience: audience, policySecret: secret, client: client,
-		path: path, proofRequired: proofRequired,
+		path: path, clientID: clientID, proofRequired: proofRequired,
 		verifier: oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{"RS256"}}),
 	}, nil
 }
@@ -97,28 +98,36 @@ func httpsEndpoint(u *url.URL) bool {
 		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.RawPath == ""
 }
 
-func (o *octopWorkloadAuth) identify(a *App, r *http.Request, s State, service string) (Identity, error) {
+func (o *workloadAuth) verify(r *http.Request, maxLifetime time.Duration) (*oidc.IDToken, string, error) {
 	token := bearer(r)
 	proof := r.Header.Values("DPoP")
 	if o.proofRequired {
 		var ok bool
 		token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
 		if !ok || len(proof) != 1 {
-			return Identity{}, unauthorized
+			return nil, "", unauthorized
 		}
 	} else if len(proof) != 0 {
-		return Identity{}, unauthorized
+		return nil, "", unauthorized
 	}
 	if token == "" || len(token) > 8192 || len(r.Header.Values("Authorization")) != 1 ||
 		r.Header.Get("X-Delegation") != "" {
-		return Identity{}, unauthorized
+		return nil, "", unauthorized
+	}
+	verified, err := o.verifier.Verify(r.Context(), token)
+	if err != nil || len(verified.Audience) != 1 || verified.Audience[0] != o.audience ||
+		!o.clientID.MatchString(verified.Subject) || verified.Expiry.After(time.Now().Add(maxLifetime)) {
+		return nil, "", unauthorized
+	}
+	return verified, token, nil
+}
+
+func (o *workloadAuth) identifyOctop(a *App, r *http.Request, s State, service string) (Identity, error) {
+	verified, token, err := o.verify(r, 5*time.Minute)
+	if err != nil {
+		return Identity{}, err
 	}
 	ctx := r.Context()
-	verified, err := o.verifier.Verify(ctx, token)
-	if err != nil || len(verified.Audience) != 1 || verified.Audience[0] != o.audience ||
-		verified.Expiry.After(time.Now().Add(5*time.Minute)) {
-		return Identity{}, unauthorized
-	}
 	var claims struct {
 		ClientID      string                `json:"client_id"`
 		AgentID       string                `json:"agent_id"`
@@ -129,10 +138,10 @@ func (o *octopWorkloadAuth) identify(a *App, r *http.Request, s State, service s
 		Generation    string                `json:"workload_generation"`
 		Confirmation  *struct{ Jkt string } `json:"cnf"`
 	}
-	if verified.Claims(&claims) != nil || !octopClient.MatchString(verified.Subject) ||
+	if verified.Claims(&claims) != nil ||
 		claims.ClientID != verified.Subject || claims.CredentialRef != verified.Subject ||
 		claims.SubjectType != "workload" || claims.Scope != "mcp:access" ||
-		claims.EmployeeID < 1 || !valid(claims.AgentID) || !octopGeneration.MatchString(claims.Generation) ||
+		claims.EmployeeID < 1 || !valid(claims.AgentID) || !workloadGeneration.MatchString(claims.Generation) ||
 		(claims.Confirmation != nil) != o.proofRequired {
 		return Identity{}, unauthorized
 	}
@@ -142,7 +151,7 @@ func (o *octopWorkloadAuth) identify(a *App, r *http.Request, s State, service s
 			continue
 		}
 		if o.proofRequired {
-			replay := octopProofID(proof[0], token, r.Method, o.audience, claims.Confirmation.Jkt, time.Now())
+			replay := octopProofID(r.Header.Get("DPoP"), token, r.Method, o.audience, claims.Confirmation.Jkt, time.Now())
 			if replay == "" {
 				return Identity{}, unauthorized
 			}
@@ -197,8 +206,8 @@ func octopProofID(proof, access, method, audience, thumbprint string, now time.T
 	return iam.Hash(thumbprint + ":" + c.Jti)
 }
 
-func (o *octopWorkloadAuth) active(ctx context.Context, client, generation string) error {
-	if !octopClient.MatchString(client) || !octopGeneration.MatchString(generation) {
+func (o *workloadAuth) active(ctx context.Context, client, generation string) error {
+	if !o.clientID.MatchString(client) || !workloadGeneration.MatchString(generation) {
 		return unauthorized
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.issuer+"/v1/workloads/"+client+"/policy", nil)

@@ -56,7 +56,7 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 		}
 	}
 	for id, d := range s.Devices {
-		if d.OctopEmployeeID != 0 || !d.ready() || s.Blocked["device/"+id] {
+		if d.externalWorkload() || !d.ready() || s.Blocked["device/"+id] {
 			continue
 		}
 		exp := d.Credential.Expiry
