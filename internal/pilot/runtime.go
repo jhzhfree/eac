@@ -296,3 +296,20 @@ func (a *App) report(ctx context.Context) (json.RawMessage, error) {
 	}
 	return raw, nil
 }
+
+// receiptByKey resolves an acknowledgement lost before the caller learned the
+// invocation ID. status enforces current release, grant, delegation and account.
+func (a *App) receiptByKey(ctx context.Context, p Identity, service, tool, key string) (Result, error) {
+	if !valid(service, tool, key) {
+		return Result{}, invalid
+	}
+	var id string
+	err := a.DB.QueryRow(ctx, `SELECT id FROM calls WHERE instance=$1 AND tool=$2 AND request_key=$3`, p.ID, service+"/"+tool, key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, denied
+	}
+	if err != nil {
+		return Result{}, unavailable
+	}
+	return a.status(ctx, p, id)
+}

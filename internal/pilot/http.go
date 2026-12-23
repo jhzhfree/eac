@@ -42,6 +42,7 @@ func decode(r io.Reader, v any) error {
 	return nil
 }
 
+const receiptPattern = "GET /v1/receipt/{service}/{tool}"
 const toolCallPattern = "POST /v1/call/{service}/{tool}"
 
 func (a *App) Handler(static string) http.Handler {
@@ -65,7 +66,7 @@ func (a *App) Handler(static string) http.Handler {
 	for _, path := range []string{"GET /admin/v1/silences", "POST /admin/v1/silences", "POST /admin/v1/review-impact", "POST /admin/v1/federations", "POST /admin/v1/imports/operations", "POST /admin/v1/imports", "POST /admin/v1/sandbox", "POST /admin/v1/preview", "GET /admin/v1/deliveries", "POST /admin/v1/deliveries", "POST /admin/v1/deliveries/resolve", "POST /admin/v1/deliveries/resolve-batch", "GET /admin/v1/notifications", "POST /admin/v1/notifications", "GET /admin/v1/workers", "GET /admin/v1/lease-health", "GET /admin/v1/alerts", "GET /admin/v1/jobs", "POST /admin/v1/decisions", "GET /admin/v1/state", "POST /admin/v1/validate", "GET /admin/v1/events", "POST /admin/v1/commands", "POST /admin/v1/probe", "POST /enroll"} {
 		mux.HandleFunc(path, a.admin)
 	}
-	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
+	for _, path := range []string{"GET /v1/catalog/{service}", toolCallPattern, receiptPattern, "GET /v1/results/{id}", "GET /v1/status/{id}", "POST /mcp/{service}"} {
 		mux.HandleFunc(path, a.runtime)
 	}
 	mux.HandleFunc("GET /mcp/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(405) })
@@ -548,6 +549,12 @@ func (a *App) runtime(w http.ResponseWriter, r *http.Request) {
 		}
 		write(w, 200, items)
 		return
+	case receiptPattern:
+		if len(r.Header.Values("Idempotency-Key")) != 1 {
+			fail(w, invalid)
+			return
+		}
+		x, e = a.receiptByKey(ctx, p, service, r.PathValue("tool"), r.Header.Get("Idempotency-Key"))
 	case "GET /v1/status/{id}":
 		x, e = a.status(ctx, p, r.PathValue("id"))
 	case "POST /mcp/{service}":

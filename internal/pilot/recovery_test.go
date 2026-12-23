@@ -1,6 +1,10 @@
 package pilot
 
 import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jhzhfree/eac/internal/iam"
 	"github.com/jhzhfree/eac/internal/ticket"
@@ -8,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,7 +84,12 @@ func TestLostReceiptRecovery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	d := Device{Owner: "it", RequireProof: true, Credential: iam.Credential{PublicKey: "test", KeyHash: "test"}}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Device{Owner: "it", RequireProof: true, Credential: iam.Credential{PublicKey: hex.EncodeToString(pub)}}
+	token := d.Credential.Rotate(time.Now())
 	s.Devices["test"] = d
 	s.Systems["desk"] = System{Code: "desk", Environment: "test"}
 	m := Manifest{System: "desk", Tool: "submit", Service: "desk", Operation: "submit"}
@@ -93,6 +103,14 @@ func TestLostReceiptRecovery(t *testing.T) {
 	s.Grants["g"] = Subscription{Grant: Grant{Instance: "test", Account: "desk", Release: r.ID, Action: "both", Expires: until}, Status: "approved", Author: "author"}
 	if _, e = db.Exec(ctx, "UPDATE control SET data=$1", s); e != nil {
 		t.Fatal(e)
+	}
+	if lab := os.Getenv("EAC_IAM_LAB"); lab != "" {
+		runProxyLab(t, a, lab, token, priv)
+		var n int
+		if e = db.QueryRow(ctx, "SELECT count(*) FROM tickets").Scan(&n); e != nil || n != 1 || count.Load() != 1 {
+			t.Fatal(n, e, count.Load())
+		}
+		return
 	}
 	principal := Identity{ID: "test", Stamp: digest(d), Until: until}
 	in := Input{Key: "unique", Title: "controlled"}
@@ -120,7 +138,19 @@ func TestLostReceiptRecovery(t *testing.T) {
 	if e != nil || replay.ID != first.ID || replay.Status != "UNKNOWN" {
 		t.Fatal(replay, e)
 	}
-	result, e := a.status(ctx, principal, first.ID)
+	// The proxy lost the original EAC response and only knows the request key.
+	for _, other := range []Identity{{ID: "another", Until: until}, {ID: principal.ID, Stamp: principal.Stamp, Until: until, Delegate: "another"}} {
+		if _, err := a.receiptByKey(ctx, other, "desk", "submit", in.Key); err != denied {
+			t.Fatal("foreign receipt", err)
+		}
+	}
+	if _, err := a.receiptByKey(ctx, principal, "desk", "other", in.Key); err != denied {
+		t.Fatal("wrong tool", err)
+	}
+	result, e := a.receiptByKey(ctx, principal, "desk", "submit", in.Key)
+	if result.ID != first.ID {
+		t.Fatal("invocation mismatch")
+	}
 	if e != nil || result.Status != "SUCCESS" || result.Receipt == 0 || count.Load() != 1 {
 		t.Fatal(result, e, count.Load())
 	}
@@ -132,5 +162,65 @@ func TestLostReceiptRecovery(t *testing.T) {
 	tag, e := db.Exec(ctx, "UPDATE calls SET status='FAILED' WHERE id=$1 AND fence=1 AND status='DISPATCHING'", first.ID)
 	if e != nil || tag.RowsAffected() != 0 {
 		t.Fatal("expired worker accepted")
+	}
+}
+
+// Optional cross-repository lab. Only the test harness simulates the EAC
+// reviewer's decision and disconnect. Both calls use the real runtime mux.
+func runProxyLab(t *testing.T, a *App, lab, token string, priv ed25519.PrivateKey) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	var writes, reads atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc(toolCallPattern, a.runtime)
+	mux.HandleFunc(receiptPattern, a.runtime)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			reads.Add(1)
+			mux.ServeHTTP(w, r)
+			return
+		}
+		writes.Add(1)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		var x Result
+		if json.Unmarshal(rec.Body.Bytes(), &x) != nil || x.Status != "PENDING_APPROVAL" {
+			t.Errorf("expected pending approval, HTTP %d", rec.Code)
+			w.WriteHeader(500)
+			return
+		}
+		var hash string
+		if err := a.DB.QueryRow(ctx, "SELECT digest FROM calls WHERE id=$1", x.ID).Scan(&hash); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := a.decide(ctx, Actor{"approver", "reviewer"}, decision{x.ID, hash, "approve", "reviewed"}); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := a.DB.Exec(ctx, "UPDATE calls SET due=now(),status='LEASED' WHERE id=$1", x.ID); err != nil {
+			t.Error(err)
+			return
+		}
+		a.work(ctx)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	a.Origin = "http://" + srv.Listener.Addr().String()
+	srv.Start()
+	defer srv.Close()
+	cmd := exec.CommandContext(ctx, "bash", "tests/run-keycloak-proxy.sh")
+	cmd.Dir = lab
+	cmd.Env = append(os.Environ(), "LAB_EAC_ORIGIN="+srv.URL, "LAB_EAC_TOKEN="+token, "LAB_EAC_SEED="+hex.EncodeToString(priv.Seed()))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if writes.Load() != 1 || reads.Load() != 1 {
+		t.Fatal("unexpected EAC requests", writes.Load(), reads.Load())
 	}
 }
