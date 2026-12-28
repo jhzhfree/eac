@@ -36,7 +36,7 @@ services:
       PILOT_AUDITOR: ${PILOT_AUDITOR:?}
       PILOT_USER: ${PILOT_USER:?}
       BACKEND: http://tickets:8080
-      NETWORK: 172.16.0.0/12
+      NETWORK: ${EAC_TICKET_NETWORK:-172.16.0.0/12}
       ZONE: desk
       ENVIRONMENT: test
       ENABLE_WRITES: "yes"

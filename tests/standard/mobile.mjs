@@ -18,6 +18,17 @@ async function session(role, run) {
         await p.locator("input").fill(process.env["PILOT_" + role]);
         await p.locator("details button").click();
         await p.locator("nav").waitFor();
+        if (process.env.EAC_TEST_SUITE_LINKS === "1") {
+            const trigger = p.getByRole("button", { name: "Switch platform" });
+            await trigger.click();
+            const dialog = p.getByRole("dialog", { name: "Switch platform" });
+            await dialog.waitFor();
+            assert.equal(await dialog.locator("a").count(), 4);
+            assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+            await p.keyboard.press("Escape");
+            await dialog.waitFor({ state: "detached" });
+            assert(await trigger.evaluate((el) => el === document.activeElement));
+        }
         p.on("dialog", (dialog) => dialog.accept());
         await run(p);
         assert.deepEqual(errors, []);

@@ -112,6 +112,8 @@
 
 [部署、实测兼容矩阵与验收记录](docs/P3-enterprise.md) · [Go SDK](sdk/go) · [Python SDK](sdk/python) · [分区 Worker](cmd/worker)
 
+本地 Compose 试点的工单连接器和企业 Worker 共用 EAC_TICKET_NETWORK，默认允许 172.16.0.0/12。若 Docker 分配了其他网段，先用 docker network inspect 核对当前项目的 ticketnet 子网，将该变量设为实际受信的 IPv4 CIDR，再重新创建 eac 和 worker。不要使用全网段放行。地址变化后重新核对探测与发布审批。
+
 在隔离环境执行 `make enterprise` 启动管理台和独立 mTLS Worker。运维工作台确认 branch 在线后运行 `make enterprise-zone-test`。分区测试会创建工单并修改测试策略。联邦采用部署方登记的只读上游，默认关闭。使用 `make enterprise-stop` 停止整套环境并保留数据卷。
 
 ## P2 · V0.2 Standard
@@ -168,3 +170,7 @@ docker compose down
 - init.py 只在首次启动生成随机凭证，重复执行沿用原配置。请将 .env 和 .local 与卷配套加密保管。文件遗失时先恢复对应版本，不能用新文件接管旧卷。环境变量同名值会覆盖 Compose 的 .env，避免在 shell 预置这些值。
 - 排障先运行 docker compose config -q 和 docker compose ps。端口冲突需释放本机 19000。发现文档的 issuer 与测试常量必须一致。数据库认证失败时核对卷与初始化配置。禁止公开完整配置输出。
 - 本地 HTTP、数据库初始化账号、环境变量秘密及探测客户端仅限开发。生产部署须改用 TLS、最小权限账号、受管密钥和独立签名证书，关闭自注册与测试应用，完成隔离、备份及恢复验收。Docker 管理员可读取本地凭证。
+
+### 控制台跨平台导航
+
+前端构建时可设置 VITE_SUITE_LINKS，例如 `{"gateway":"https://gateway.example.com/","iam":"https://id.example.com/"}`。可选键为 gateway、iam、octop、eac、akb。只填写可信 HTTPS 入口，不携带凭证、查询参数或片段。配置公开可见，未配置时按钮隐藏。各站点独立鉴权。

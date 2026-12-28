@@ -7,6 +7,7 @@ const labels: Record<string, string> = {
   凭据版本: "Credential version",
   "填写文件摘要、bao:版本号或 lease:角色名，请勿输入密钥。":
     "Enter a file digest, bao:version or lease:role. Never enter a secret.",
+  切换平台: "Switch platform",
   探测通过后自动切换新版本: "Automatically switch after a successful probe",
   契约影响评估: "Contract impact",
   候选版本对比: "Candidate comparison",

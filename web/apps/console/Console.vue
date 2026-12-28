@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { suiteFor } from './suite'
+const suite = suiteFor('eac')
+
 import { t, toggleLanguage, english } from "./i18n";
 import ContractImpact, { type Analysis } from "./ContractImpact.vue";
 import ReviewPolicy, { type ReviewPolicyView } from "./ReviewPolicy.vue";
@@ -777,6 +780,7 @@ onMounted(() => {
     </aside>
     <main class="workspace">
       <header>
+        <button v-if="suite.enabled" class="suite-launch" type="button" aria-haspopup="dialog" :aria-label="t('切换平台')" :title="t('切换平台')" @click="suite.open(english)"></button>
         <button type="button" @click="toggleLanguage">
           {{ english ? "中文" : "English" }}
         </button>

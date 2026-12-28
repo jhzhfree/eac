@@ -24,7 +24,7 @@ services:
       ZONE: branch
       ENVIRONMENT: test
       BACKEND: http://tickets:8080
-      NETWORK: 172.16.0.0/12
+      NETWORK: ${EAC_TICKET_NETWORK:-172.16.0.0/12}
       ENABLE_WRITES: "yes"
       ACCOUNTS: '{"teamA":{"token":"${PILOT_ACCOUNT_A:?}","project":"support","write":true},"teamB":{"token":"${PILOT_ACCOUNT_B:?}","project":"support","write":false}}'
 networks:
