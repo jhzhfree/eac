@@ -1,0 +1,58 @@
+/* Shared by the five consoles. Edit in the gateway, then run scripts/sync-suite.mjs. */
+:root {
+  --suite-font: Inter, system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --suite-ink: #142c41;
+  --suite-muted: #50667a;
+  --suite-line: #dbe5ed;
+  --suite-canvas: #f4f7fa;
+  --suite-brand: #0f766e;
+  --suite-hover: #115e59;
+  --suite-tint: #e6f6f3;
+  --suite-rail: linear-gradient(164deg, #142f47, #0d2036 74%);
+  --suite-selected: #114951;
+  --suite-radius: 12px;
+  --suite-control: 8px;
+  --suite-shadow: 0 3px 10px rgb(15 42 63 / 4%);
+  --suite-elevation: 0 24px 72px -22px rgb(12 46 70 / 25%), 0 3px 10px rgb(12 46 70 / 4%);
+}
+
+html body :is(button, a, summary, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid #0d9488;
+  outline-offset: 3px;
+}
+
+.suite-entry {
+  background-color: #f1f7fa;
+  background-image:
+    repeating-radial-gradient(
+      ellipse 48% 62% at 98% 115%,
+      transparent 0 17px,
+      rgb(13 148 136 / 10%) 18px,
+      transparent 19px 23px
+    ),
+    radial-gradient(ellipse at 100% 96%, #bfece5, transparent 55%),
+    radial-gradient(ellipse at 0 0, #d5e7f5, transparent 55%);
+  background-size: cover;
+  font-family: var(--suite-font);
+}
+.suite-entry .suite-card {
+  box-sizing: border-box;
+  width: min(100%, 440px);
+  min-width: 0;
+  padding: clamp(24px, 5vw, 44px);
+  border-radius: 20px;
+  box-shadow: var(--suite-elevation);
+}
+@media (prefers-reduced-motion: reduce) {
+  .suite-entry,
+  .suite-entry * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+@media (forced-colors: active) {
+  html body :focus-visible {
+    outline-color: Highlight;
+  }
+}

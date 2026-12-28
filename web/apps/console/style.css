@@ -3,8 +3,8 @@
 }
 body {
   margin: 0;
-  background: #f4f6f9;
-  color: #192b41;
+  background: var(--suite-canvas);
+  color: var(--suite-ink);
   font:
     14px/1.65 system-ui,
     "Microsoft YaHei",
@@ -16,7 +16,7 @@ select,
 a {
   font: inherit;
   border: 1px solid #d3dce5;
-  border-radius: 7px;
+  border-radius: var(--suite-control);
   padding: 8px 13px;
   background: white;
   color: #254460;
@@ -44,7 +44,7 @@ aside {
   position: fixed;
   width: 210px;
   inset: 0 auto 0 0;
-  background: #11263b;
+  background: var(--suite-rail);
   color: #d3e2ed;
   padding: 34px 20px;
 }
@@ -68,7 +68,7 @@ nav button {
 }
 nav button:hover,
 nav .current {
-  background: #24465d;
+  background: var(--suite-selected);
   color: white;
 }
 .current {
@@ -102,22 +102,22 @@ label {
 article,
 form {
   background: white;
-  border: 1px solid #e0e6ec;
-  border-radius: 12px;
+  border: 1px solid var(--suite-line);
+  border-radius: var(--suite-radius);
   padding: 22px;
   margin: 16px 0;
   overflow-wrap: anywhere;
 }
 form button,
 a {
-  background: #086b61;
+  background: var(--suite-brand);
   color: white;
   border: 0;
   text-decoration: none;
 }
 form button:hover,
 a:hover {
-  background: #095248;
+  background: var(--suite-hover);
   color: white;
 }
 .cards {
@@ -129,7 +129,7 @@ strong {
   display: block;
   font-size: 30px;
   font-weight: 550;
-  color: #086b61;
+  color: var(--suite-brand);
 }
 code {
   display: block;
@@ -159,17 +159,17 @@ em {
   min-height: 100vh;
   display: grid;
   place-items: center;
-  background: #11263b;
+  padding: 16px;
 }
 .login form {
   display: grid;
   max-width: 440px;
-  margin: 20px;
+  margin: 0;
   padding: 42px;
   gap: 18px;
 }
 .login .brand {
-  color: #086b61;
+  color: var(--suite-brand);
 }
 .login h1,
 .login p {
@@ -271,4 +271,43 @@ details textarea {
   font: 0.9rem/1.5 monospace;
   border: 1px solid #91aaa6;
   border-radius: 0.5rem;
+}
+
+body {
+  font-family: var(--suite-font);
+}
+article,
+form {
+  box-shadow: var(--suite-shadow);
+}
+aside {
+  overflow-y: auto;
+}
+nav .current {
+  box-shadow: inset 3px 0 #55dfc8;
+}
+.login form {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.login form > :not(.brand, button[type="button"]) {
+  grid-column: 1 / -1;
+}
+.login form > button[type="button"] {
+  background: var(--suite-tint);
+  color: var(--suite-hover);
+  font-size: 13px;
+}
+.login h1 {
+  font-size: clamp(23px, 4vw, 28px);
+  line-height: 1.35;
+}
+.login p {
+  color: var(--suite-muted);
+}
+.login summary {
+  padding-block: 6px;
+}
+.login details button {
+  width: 100%;
 }

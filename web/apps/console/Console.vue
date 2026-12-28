@@ -734,8 +734,8 @@ onMounted(() => {
 });
 </script>
 <template>
-  <main v-if="!data || !s" class="login">
-    <form @submit.prevent="run(load)">
+  <main v-if="!data || !s" class="login suite-entry">
+    <form class="suite-card" @submit.prevent="run(load)">
       <b class="brand">EAC</b>
       <button type="button" @click="toggleLanguage">
         {{ english ? "中文" : "English" }}
