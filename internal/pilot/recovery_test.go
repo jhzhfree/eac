@@ -168,7 +168,7 @@ func TestLostReceiptRecovery(t *testing.T) {
 // Optional cross-repository lab. Only the test harness simulates the EAC
 // reviewer's decision and disconnect. Both calls use the real runtime mux.
 func runProxyLab(t *testing.T, a *App, lab, token string, priv ed25519.PrivateKey) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	var writes, reads atomic.Int32
 	mux := http.NewServeMux()

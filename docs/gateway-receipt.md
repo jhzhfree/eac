@@ -14,8 +14,8 @@ HTTP 202 表示待处理或待核实，HTTP 200 仍需读取 status，只有 SUC
 go test -race -count=1 -run '^TestLostReceiptRecovery$' ./internal/pilot
 ```
 
-可选的跨仓库实验需同级 agent-iam 和 ai-governance-gateway 分支，按 IAM 的 Keycloak 联调文档准备依赖。EAC_IAM_LAB 只能指向可信的本地 IAM 工程，该模式会执行其中的 tests/run-keycloak-proxy.sh。测试自动创建一次性设备，模拟 EAC 审批人和调度器，使用真实运行时路由和 TLS 工单服务，并断开两段写响应。
+可选的跨仓库实验需同级 agent-iam 和 ai-governance-gateway 分支，按 IAM 的 Keycloak 联调文档准备依赖。EAC_IAM_LAB 只能指向可信的本地 IAM 工程，该模式会执行其中的 tests/run-keycloak-proxy.sh。测试自动创建一次性设备，模拟 EAC 审批人和调度器，使用真实运行时路由和 TLS 工单服务，并断开两段写响应。子进程最多运行 10 分钟，包含 Keycloak、IAM 和网关冷启动。外层测试需给数据准备和清理预留时间。
 
 ```sh
-EAC_IAM_LAB="$(cd ../agent-iam && pwd)" go test -race -timeout 240s -count=1 -v -run '^TestLostReceiptRecovery$' ./internal/pilot
+EAC_IAM_LAB="$(cd ../agent-iam && pwd)" go test -race -timeout 12m -count=1 -v -run '^TestLostReceiptRecovery$' ./internal/pilot
 ```
