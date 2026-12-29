@@ -174,3 +174,11 @@ docker compose down
 ### 控制台跨平台导航
 
 前端构建时可设置 VITE_SUITE_LINKS，例如 `{"gateway":"https://gateway.example.com/","iam":"https://id.example.com/"}`。可选键为 gateway、iam、octop、eac、akb。只填写可信 HTTPS 入口，不携带凭证、查询参数或片段。配置公开可见，未配置时按钮隐藏。各站点独立鉴权。
+
+## 向 Agent IAM 提供业务审批汇总
+
+默认关闭。只有 IAM 管理员获准查看整个部署的统计时才启用。该接口不按租户或审批人过滤。
+
+- 设置 `EAC_IAM_INBOX_TOKEN_FILE=/run/secrets/iam-inbox`。使用独立的随机凭证（建议 32 字节随机数编码为 64 位十六进制字符串），以只读文件挂载到两端。IAM 侧设置 `IAM_EAC_INBOX_TOKEN_FILE` 指向对应绝对路径。禁止复用管理员或监控令牌。
+- 通过可信内网 TLS 入口仅允许 IAM 控制面访问 `GET /internal/iam/inbox`，设置 `IAM_EAC_INBOX_URL=https://eac.internal/internal/iam/inbox`。保留单个 Authorization Bearer 请求头，禁用凭证日志与响应缓存，不附加查询参数或租户头。
+- 成功返回 pending（有封存数据且未过期的待审调用数）和 urgent（其中五分钟内到期的数量）。未启用返回 404，凭证不匹配返回 401，文件或数据库异常返回 503。刷新时重新读取文件，轮换后验证旧值被拒绝且 IAM 页面计数恢复。

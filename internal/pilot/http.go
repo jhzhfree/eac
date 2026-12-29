@@ -55,6 +55,7 @@ func (a *App) Handler(static string) http.Handler {
 	mux.HandleFunc("GET /auth/callback", a.login)
 	mux.HandleFunc("POST /auth/logout", a.login)
 	mux.HandleFunc("GET /metrics", a.metrics)
+	mux.HandleFunc("GET /internal/iam/inbox", a.iamInbox)
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) { write(w, 200, M{"live": true}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if !a.available(r.Context()) || a.DB.Ping(r.Context()) != nil || a.Cache.Ping(r.Context()).Err() != nil {

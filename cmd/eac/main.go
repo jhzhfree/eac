@@ -84,6 +84,7 @@ func main() {
 		}
 	}
 	a.MetricsTokenFile = os.Getenv("EAC_METRICS_TOKEN_FILE")
+	a.InboxTokenFile = os.Getenv("EAC_IAM_INBOX_TOKEN_FILE")
 	if raw := os.Getenv("EAC_NOTICE_CHANNELS"); raw != "" && a.RegisterChannels(raw) != nil {
 		log.Fatal("invalid notification channels")
 	}

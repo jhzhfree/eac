@@ -90,6 +90,7 @@ type Command struct {
 }
 type App struct {
 	MetricsTokenFile                                string
+	InboxTokenFile                                  string
 	manager                                         *alertClient
 	reviewRules                                     reviewRules
 	channels                                        map[string]*deliveryChannel
