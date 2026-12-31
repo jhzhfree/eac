@@ -1,0 +1,184 @@
+"""A single registered read-only Git capability. No client-supplied paths or URLs."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+from pathlib import Path
+
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import FastAPI, Header, HTTPException
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+config = json.loads(Path(os.environ["EDWP_BROKER_POLICY"]).read_text())
+
+
+def post(port, path, data, secret):
+    result = httpx.post(
+        f"http://127.0.0.1:{port}/{path}",
+        headers={"Authorization": "Bearer " + secret},
+        json=data,
+        timeout=5,
+        trust_env=False,
+    )
+    result.raise_for_status()
+    return result.json()
+
+
+def inspect_repo(rule):
+    # No checkout, hooks, filters or repository-supplied commands.
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", rule["path"], *args],
+            timeout=8,
+            stderr=subprocess.DEVNULL,
+            env={
+                "PATH": os.environ["PATH"],
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_NO_LAZY_FETCH": "1",
+            },
+        )
+
+    sha = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    files = [
+        f.lower() for f in git("ls-tree", "-rz", "--name-only", sha).split(b"\0") if f
+    ]
+    return {
+        "commit": sha,
+        "files": len(files),
+        "tests": sum(b"test" in f.split(b"/")[-1] for f in files),
+        "workflows": sum(f.startswith(b".github/workflows/") for f in files),
+        "readme": b"readme.md" in files,
+    }
+
+
+def model(summary, rule, context):
+    # Explicit low-sensitivity opt-in, fixed profile and bounded single request. Never retry a lost reply.
+    if rule.get("profile") != "public-summary":
+        return
+    if rule.get("classification") != "PUBLIC":
+        raise ValueError
+    gateway = config["gateway"]
+    if not gateway["url"].startswith(("https://", "http://127.0.0.1:")):
+        raise ValueError
+    secret = (
+        Fernet(Path(gateway["unseal_file"]).read_bytes())
+        .decrypt(Path(gateway["sealed_file"]).read_bytes())
+        .decode("ascii")
+    )
+    result = httpx.post(
+        gateway["url"].rstrip("/") + "/v1/chat/completions",
+        timeout=12,
+        trust_env=False,
+        headers={
+            "Authorization": "Bearer " + secret,
+            "X-EDWP-Run": context["run_id"],
+            "X-EDWP-Budget": context["budget_ref"],
+        },
+        json={
+            "model": gateway["model"],
+            "max_tokens": 8 if gateway["model"] == "mock-text" else 128,
+            "stream": True,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "根据以下仓库计数给出一句质量改进建议 "
+                    + json.dumps({k: v for k, v in summary.items() if k != "commit"}),
+                }
+            ],
+        },
+    )
+    result.raise_for_status()
+    parts = []
+    usage = None
+    for line in result.iter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            text = "".join(parts)
+            if not text or secret in text:
+                raise ValueError
+            if (
+                type(usage) is not int
+                or usage < 0
+                or not result.headers.get("X-Request-ID")
+            ):
+                raise ValueError("missing usage receipt")
+            summary["model_request"] = result.headers["X-Request-ID"]
+            summary["budget"] = context["budget_ref"]
+            summary["tokens"] = usage
+            summary["advice"] = text[:500]
+            return
+        chunk = json.loads(data)
+        if "error" in chunk:
+            raise ValueError
+        if chunk.get("usage"):
+            usage = chunk["usage"]["total_tokens"]
+        for choice in chunk["choices"]:
+            parts.append(choice["delta"].get("content") or "")
+    raise ValueError("incomplete model response")
+
+
+@app.post("/v1/repository.read")
+def read(body: dict, authorization: str = Header(default="")):
+    try:
+        context = body["context"]
+        ref = {"id": context["run_id"], "epoch": context["lease_epoch"]}
+        if set(body) != {"context"} or not authorization.startswith("Bearer "):
+            raise ValueError
+
+        def live():
+            actual = post(18701, "internal/live", ref, config["core"])
+            if actual != context or actual["capability"] != "repository.read":
+                raise ValueError
+            post(
+                18702,
+                "v1/verify",
+                {"token": authorization[7:], "context": actual},
+                config["verify"],
+            )
+
+        live()
+        rule = config["tenants"][context["tenant_id"]][context["resource"]]
+        with sqlite3.connect(config["ledger"], timeout=5) as db:
+            db.execute(
+                "create table if not exists receipts(run text primary key, report text)"
+            )
+            fresh = db.execute(
+                "insert or ignore into receipts(run) values(?)", (ref["id"],)
+            ).rowcount
+            db.commit()
+            if fresh:
+                summary = inspect_repo(rule)
+                model(summary, rule, context)
+                report = json.dumps(summary, sort_keys=True, ensure_ascii=False)
+                db.execute(
+                    "update receipts set report=? where run=?", (report, ref["id"])
+                )
+                db.commit()
+            else:
+                report = db.execute(
+                    "select report from receipts where run=?", (ref["id"],)
+                ).fetchone()[0]
+                if not report:
+                    raise HTTPException(409, "outcome unknown")
+        live()
+        digest = hashlib.sha256(report.encode()).hexdigest()
+        post(18701, "internal/receipt", dict(ref, evidence=digest), config["core"])
+        return {"report": report, "evidence": digest}
+    except (
+        InvalidToken,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        httpx.HTTPError,
+        subprocess.SubprocessError,
+        OSError,
+        sqlite3.Error,
+    ):
+        raise HTTPException(403, "capability unavailable") from None

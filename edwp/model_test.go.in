@@ -1,0 +1,36 @@
+package gateway_test
+
+import (
+	"github.com/jhzhfree/ai-governance-gateway/internal/mockprovider"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestEDWPConnector(t *testing.T) {
+	f := setup(t, http.HandlerFunc(mockprovider.Handler), nil, 100)
+	var calls int
+	var id string
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("X-EDWP-Run") == "" || r.Header.Get("X-EDWP-Budget") == "" || r.Header.Get("Authorization") != "Bearer test-fixture" {
+			t.Error("binding missing")
+		}
+		f.server.Config.Handler.ServeHTTP(w, r)
+		id = w.Header().Get("X-Request-ID")
+	}))
+	defer bridge.Close()
+	cmd := exec.Command(os.Getenv("EDWP_PYTHON"), os.Getenv("EDWP_PROBE"))
+	cmd.Env = append(os.Environ(), "P1_URL="+bridge.URL)
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("%v %s", e, b)
+	}
+	bridge.Close()
+	if calls != 1 {
+		t.Fatal("expected exactly one routed request")
+	}
+	actual := int64(4)
+	f.assertState(t, id, "settled", &actual)
+}
