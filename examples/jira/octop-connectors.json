@@ -1,0 +1,15 @@
+{
+  "jira": {
+    "endpoint": "https://jira-adapter.example.com",
+    "network": "192.0.2.10/32",
+    "account": "plat-account",
+    "project": "PLAT",
+    "version": "v1",
+    "health": "/health",
+    "auth": "bearer",
+    "secretRef": "plat-key",
+    "readOnly": true,
+    "routes": {"GET /issues": ""},
+    "accounts": {"fin-account": {"project": "FIN", "secretRef": "fin-key"}}
+  }
+}

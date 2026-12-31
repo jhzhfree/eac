@@ -1,0 +1,47 @@
+[
+  {
+    "System": "jira",
+    "Service": "jira",
+    "Tool": "get_jira_issue",
+    "Description": "Read one Jira issue from an authorized project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/issues",
+      "root": "items",
+      "many": true,
+      "inputs": {
+        "asset_id": {"type": "string", "in": "query", "target": "projectKey", "required": true},
+        "issue_key": {"type": "string", "in": "query", "target": "issue", "required": true}
+      },
+      "outputs": {
+        "issue_key": {"type": "string", "path": "issue_key"},
+        "summary": {"type": "string", "path": "summary"},
+        "status": {"type": "string", "path": "status"},
+        "issue_type": {"type": "string", "path": "issue_type"}
+      }
+    }
+  },
+  {
+    "System": "jira",
+    "Service": "jira",
+    "Tool": "list_jira_issues",
+    "Description": "Read recent Jira issues from an authorized project",
+    "Operation": "list",
+    "contract": {
+      "method": "GET",
+      "path": "/issues",
+      "root": "items",
+      "many": true,
+      "inputs": {
+        "asset_id": {"type": "string", "in": "query", "target": "projectKey", "required": true}
+      },
+      "outputs": {
+        "issue_key": {"type": "string", "path": "issue_key"},
+        "summary": {"type": "string", "path": "summary"},
+        "status": {"type": "string", "path": "status"},
+        "issue_type": {"type": "string", "path": "issue_type"}
+      }
+    }
+  }
+]

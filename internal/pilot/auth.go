@@ -56,7 +56,7 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 		}
 	}
 	for id, d := range s.Devices {
-		if !d.ready() || s.Blocked["device/"+id] {
+		if d.OctopEmployeeID != 0 || !d.ready() || s.Blocked["device/"+id] {
 			continue
 		}
 		exp := d.Credential.Expiry
@@ -90,7 +90,7 @@ func (a *App) identify(r *http.Request, s State) (Identity, error) {
 				return Identity{}, unauthorized
 			}
 		}
-		return Identity{id, r.Header.Get("X-Delegation"), digest(d), exp}, nil
+		return Identity{ID: id, Delegate: r.Header.Get("X-Delegation"), Stamp: digest(d), Until: exp}, nil
 	}
 	return Identity{}, unauthorized
 }

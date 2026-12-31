@@ -75,6 +75,20 @@ func main() {
 	if raw := os.Getenv("REST_CONNECTORS"); raw != "" && a.RegisterREST(raw, os.Getenv("REST_SECRETS")) != nil {
 		log.Fatal("invalid REST connectors")
 	}
+	issuer, policyFile := os.Getenv("EAC_OCTOP_JIRA_ISSUER"), os.Getenv("EAC_OCTOP_JIRA_STATUS_SECRET_FILE")
+	if issuer != "" || policyFile != "" {
+		secret, err := os.ReadFile(policyFile)
+		if err != nil || a.RegisterOctopJira(issuer, strings.TrimSpace(string(secret))) != nil {
+			log.Fatal("invalid Octop Jira identity configuration")
+		}
+	}
+	oaIssuer, oaPolicy := os.Getenv("EAC_OCTOP_OA_ISSUER"), os.Getenv("EAC_OCTOP_OA_STATUS_SECRET_FILE")
+	if oaIssuer != "" || oaPolicy != "" {
+		secret, err := os.ReadFile(oaPolicy)
+		if err != nil || a.RegisterOctopOA(oaIssuer, strings.TrimSpace(string(secret))) != nil {
+			log.Fatal("invalid Octop OA identity configuration")
+		}
+	}
 	if path := os.Getenv("EAC_REVIEW_POLICY_FILE"); path != "" && a.LoadReviewPolicy(path) != nil {
 		log.Fatal("invalid review policy")
 	}

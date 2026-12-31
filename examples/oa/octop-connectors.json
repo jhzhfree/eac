@@ -1,0 +1,19 @@
+{
+  "oa": {
+    "endpoint": "https://oa-adapter.example.com",
+    "network": "192.0.2.10/32",
+    "account": "plat-oa",
+    "project": "PLAT",
+    "version": "v1",
+    "health": "/health",
+    "auth": "bearer",
+    "secretRef": "plat-oa-key",
+    "idempotent": true,
+    "approval": ["POST /work-orders/{orderId}/decisions"],
+    "routes": {
+      "GET /work-orders/{orderId}": "",
+      "POST /work-orders/{orderId}/decisions": "/receipts"
+    },
+    "accounts": {"fin-oa": {"project": "FIN", "secretRef": "fin-oa-key", "write": true}}
+  }
+}

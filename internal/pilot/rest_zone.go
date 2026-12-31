@@ -54,10 +54,11 @@ func (a *App) routeREST(ctx context.Context, s State, r Release, account, who, i
 		return nil, 0, a.accountProbe(ctx, r.System, p)
 	}
 	if p.backend.Zone == a.Backend.Zone {
-		if mode == "receipt" && !check(ctx) {
-			return nil, 0, denied
+		var authorize func(context.Context) bool
+		if mode == "receipt" || r.System == "oa" {
+			authorize = check
 		}
-		return a.executeREST(ctx, p, r, account, who, id, args, mode == "receipt")
+		return a.executeREST(ctx, p, r, account, who, id, args, mode == "receipt", authorize)
 	}
 	return a.remoteREST(ctx, restTask{System: s.Systems[r.System], Manifest: r.Manifest, Arguments: args}, p, who, id, r.ID, mode, check)
 }
@@ -149,6 +150,6 @@ func (a *App) ExecuteWorker(ctx context.Context, t zone.Task) (zone.Result, erro
 	if t.Operation != "invoke" && t.Operation != "receipt" || m.System != x.Code || m.Contract == nil || a.restRevision(m, x) == "" || digest([]any{m, x, profile.fingerprint(), t.Binding}) != t.Revision {
 		return zone.Result{}, denied
 	}
-	rows, n, e := a.executeREST(ctx, p, Release{Manifest: m, ID: t.Revision}, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt")
+	rows, n, e := a.executeREST(ctx, p, Release{Manifest: m, ID: t.Revision}, t.Account, t.Who, t.ID, job.Arguments, t.Operation == "receipt", nil)
 	return zone.Result{Records: rows, ReceiptID: n}, e
 }

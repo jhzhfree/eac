@@ -111,22 +111,30 @@ func (a *App) enqueue(ctx context.Context, p Identity, s State, r Release, gid s
 		return out, unavailable
 	}
 	defer tx.Rollback(ctx)
-	var saved string
+	var saved, savedGrant string
 	auto := r.MCP != nil && r.Operation == "submit" && a.sources[r.Source] != nil && a.sources[r.Source].ReceiptTool != ""
 	e = tx.QueryRow(ctx, `INSERT INTO calls(id,instance,tool,revision,grant_id,request_key,digest,status,sealed,expires,due,receipt_next)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,least(now()+interval '10 minutes',to_timestamp($10)),now(),case when $11 then now() end)
- ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until), auto).Scan(&out.ID, &out.Status, &saved, &out.Receipt)
+ ON CONFLICT(instance,tool,request_key) DO UPDATE SET digest=calls.digest RETURNING id,status,digest,grant_id,coalesce(receipt,0)`, id, p.ID, r.key(), r.ID, gid, emptyRandom(in.Key), hash, status, blob, min(sub.Expires, p.Until), auto).Scan(&out.ID, &out.Status, &saved, &savedGrant, &out.Receipt)
 	if e != nil {
 		return Result{}, unavailable
 	}
 	if r.Contract != nil || r.MCP != nil {
 		out.ReceiptID, out.Receipt = out.Receipt, 0
 	}
+	d := s.Devices[p.ID]
+	if d.OctopEmployeeID > 0 && d.octopService() == "oa" && gid != savedGrant {
+		return Result{}, denied
+	}
 	if saved != hash {
 		return Result{}, mismatch
 	}
 	if out.ID == id {
-		_, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", p.ID, status, id, M{"revision": r.ID, "key": r.key(), "digest": hash, "delegate": p.Delegate, "account": sub.Account, "policy": s.PolicyID, "platform": s.Devices[p.ID].Platform, "app": s.Devices[p.ID].App})
+		info := M{"revision": r.ID, "key": r.key(), "digest": hash, "delegate": p.Delegate, "account": sub.Account, "policy": s.PolicyID, "platform": d.Platform, "app": d.App}
+		if d.OctopEmployeeID > 0 {
+			info["employeeId"], info["agentId"] = d.OctopEmployeeID, d.Agent
+		}
+		_, e = tx.Exec(ctx, "INSERT INTO events(actor,action,target,detail) VALUES($1,$2,$3,$4)", p.ID, status, id, info)
 	}
 	if e != nil || tx.Commit(ctx) != nil {
 		return Result{}, unavailable
@@ -291,11 +299,7 @@ func (a *App) work(ctx context.Context) {
 		if e != nil || tag.RowsAffected() != 1 {
 			return
 		}
-		who := p.ID
-		if p.Delegate != "" {
-			who = p.Delegate
-		}
-		e = a.dispatch(ctx, p, j.Tool, gid, g, r, who, j.Input, &result, fence, j.Policy)
+		e = a.dispatch(ctx, p, j.Tool, gid, g, r, p.subject(s.Devices[p.ID]), j.Input, &result, fence, j.Policy)
 		if e != nil && result.Status == "DENIED" && (e == limited || e == unavailable) && fence < 5 {
 			// Only retry known pre-dispatch failures.
 			a.DB.Exec(ctx, "UPDATE calls SET status='QUEUED',due=now()+interval '2 seconds' WHERE id=$1 AND fence=$2 AND status='DISPATCHING'", id, fence)

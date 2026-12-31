@@ -72,7 +72,8 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		return nil, denied
 	}
 	var gid, rev, key, id string
-	if a.DB.QueryRow(ctx, "SELECT grant_id,revision,tool,instance FROM calls WHERE id=$1 AND status='UNKNOWN' AND digest=$2", c.ID, c.Digest).Scan(&gid, &rev, &key, &id) != nil {
+	var blob []byte
+	if a.DB.QueryRow(ctx, "SELECT grant_id,revision,tool,instance,sealed FROM calls WHERE id=$1 AND status='UNKNOWN' AND digest=$2", c.ID, c.Digest).Scan(&gid, &rev, &key, &id, &blob) != nil {
 		return nil, conflict
 	}
 	s, e := a.state(ctx)
@@ -80,9 +81,20 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		return nil, unavailable
 	}
 	g := s.Grants[gid]
-	r, _, current, ok := s.permit(id, key, "invoke", g.Delegate, time.Now().Unix())
+	r, grantID, current, ok := s.permit(id, key, "invoke", g.Delegate, time.Now().Unix())
 	if !ok || r.ID != rev || r.Operation == "list" || !a.current(&s, r) || current.Account != g.Account || a.scope(u) != "" && a.scope(u) != r.System {
 		return nil, denied
+	}
+	d := s.Devices[id]
+	p := Identity{ID: id, Delegate: g.Delegate}
+	var job envelope
+	octopOA := d.OctopEmployeeID > 0 && d.octopService() == "oa"
+	if octopOA {
+		if grantID != gid || key != "oa/"+oaSubmitTool || a.open(c.ID, blob, &job) != nil ||
+			job.Principal.ID != id || job.Project != a.project(s, r, g.Account) || a.octopOAActive(ctx, job.Principal, d) != nil {
+			return nil, denied
+		}
+		p = job.Principal
 	}
 	if a.event(ctx, u.ID, "reconcile", c.ID, M{"reason": c.Reason, "account": g.Account}) != nil {
 		return nil, unavailable
@@ -93,17 +105,16 @@ func (a *App) reconcile(ctx context.Context, u Actor, c decision) (M, error) {
 		}
 		return a.recoverMCP(ctx, c.ID, u.ID)
 	}
-	who := id
-	if g.Delegate != "" {
-		who = g.Delegate
-	}
-	receipt, e := a.lookupReceipt(ctx, s, r, g.Account, who, c.ID, func(ctx context.Context) bool {
+	receipt, e := a.lookupReceipt(ctx, s, r, g.Account, p.subject(d), c.ID, func(ctx context.Context) bool {
 		next, err := a.state(ctx)
 		if err != nil {
 			return false
 		}
-		rr, _, gg, yes := next.permit(id, key, "invoke", g.Delegate, time.Now().Unix())
-		return yes && rr.ID == r.ID && gg.Account == g.Account && a.current(&next, rr)
+		rr, approved, gg, yes := next.permit(id, key, "invoke", g.Delegate, time.Now().Unix())
+		if !yes || rr.ID != r.ID || gg.Account != g.Account || !a.current(&next, rr) {
+			return false
+		}
+		return !octopOA || approved == gid && job.Project == a.project(next, rr, gg.Account) && a.octopOAActive(ctx, p, next.Devices[id]) == nil
 	})
 	if e != nil {
 		return M{"status": "UNKNOWN"}, nil
