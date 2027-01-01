@@ -196,7 +196,47 @@ def http_rule(context):
     return rule
 
 
-def inspect_http(rule):
+def aggregate_http(rule, value):
+    if not isinstance(value, list):
+        raise ValueError
+    summary = {"operation": rule["route"]["operation"], "records": len(value)}
+    if "group_by" in rule:
+        policy = rule["group_by"]
+        field = policy["field"]
+        allowed = policy["values"]
+        if (
+            not isinstance(allowed, list)
+            or not 1 <= len(allowed) <= 16
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", field)
+            or not all(re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", v) for v in allowed)
+        ):
+            raise ValueError
+        counts = dict.fromkeys(allowed, 0)
+        other = 0
+        for row in value:
+            key = row.get(field) if isinstance(row, dict) else None
+            if isinstance(key, str) and key in counts:
+                counts[key] += 1
+            else:
+                other += 1
+        summary.update(group=field, counts=counts, other=other)
+    return summary
+
+
+def inspect_http(rule, query=None):
+    schema = rule["route"].get("query", {})
+    if query is None:
+        query = {}
+    if (
+        not isinstance(schema, dict)
+        or not isinstance(query, dict)
+        or query.keys() != schema.keys()
+        or any(
+            not isinstance(schema[k], list) or not isinstance(v, str) or v not in schema[k]
+            for k, v in query.items()
+        )
+    ):
+        raise ValueError
     origin = rule["origin"]
     path = rule["route"]["path"]
     if (
@@ -217,6 +257,7 @@ def inspect_http(rule):
     with httpx.stream(
         "GET",
         origin + path,
+        params=query,
         verify=tls,
         trust_env=False,
         follow_redirects=False,
@@ -242,9 +283,7 @@ def inspect_http(rule):
     value = json.loads(raw)
     if isinstance(value, dict):
         value = value.get("items")
-    if not isinstance(value, list):
-        raise ValueError
-    return {"operation": rule["route"]["operation"], "records": len(value)}
+    return aggregate_http(rule, value)
 
 
 @app.post("/v1/http.read")
@@ -285,7 +324,7 @@ def invoke(body, authorization, transport, capability="repository.read"):
             db.commit()
             if fresh:
                 if capability == "http.read":
-                    summary = inspect_http(rule)
+                    summary = inspect_http(rule, context.get("query"))
                 else:
                     summary = inspect_repo(rule)
                     model(summary, rule, context)

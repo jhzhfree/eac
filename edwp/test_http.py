@@ -33,6 +33,36 @@ class ReadTest(unittest.TestCase):
             "sealed_file": root / "token",
         }
 
+    def test_parameter_allowlist(self):
+        self.rule["route"]["query"] = {"status": ["open", "closed"]}
+        with patch.object(httpx, "stream") as stream:
+            for query in (
+                {},
+                {"status": "all"},
+                {"status": ["open"]},
+                {"status": "open", "expand": "owner"},
+            ):
+                with self.assertRaises(ValueError):
+                    self.broker.inspect_http(self.rule, query)
+            stream.assert_not_called()
+
+    def test_private_categories(self):
+        rows = [{"status": "open", "owner": "PRIVATE"}, {"status": "PRIVATE"}, None, {"status": []}]
+        self.assertEqual(
+            self.broker.aggregate_http(self.rule, rows), {"operation": "orders", "records": 4}
+        )
+        self.rule["group_by"] = {"field": "status", "values": ["open", "closed"]}
+        self.assertEqual(
+            self.broker.aggregate_http(self.rule, rows),
+            {
+                "operation": "orders",
+                "records": 4,
+                "group": "status",
+                "counts": {"open": 1, "closed": 0},
+                "other": 3,
+            },
+        )
+
     def test_fixed_destination(self):
         with patch.object(httpx, "stream") as stream:
             for origin in [
