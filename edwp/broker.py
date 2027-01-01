@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 config = json.loads(Path(os.environ["EDWP_BROKER_POLICY"]).read_text())
@@ -42,9 +42,7 @@ def inspect_repo(rule):
         )
 
     sha = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-    files = [
-        f.lower() for f in git("ls-tree", "-rz", "--name-only", sha).split(b"\0") if f
-    ]
+    files = [f.lower() for f in git("ls-tree", "-rz", "--name-only", sha).split(b"\0") if f]
     return {
         "commit": sha,
         "files": len(files),
@@ -101,11 +99,7 @@ def model(summary, rule, context):
             text = "".join(parts)
             if not text or secret in text:
                 raise ValueError
-            if (
-                type(usage) is not int
-                or usage < 0
-                or not result.headers.get("X-Request-ID")
-            ):
+            if type(usage) is not int or usage < 0 or not result.headers.get("X-Request-ID"):
                 raise ValueError("missing usage receipt")
             summary["model_request"] = result.headers["X-Request-ID"]
             summary["budget"] = context["budget_ref"]
@@ -124,9 +118,78 @@ def model(summary, rule, context):
 
 @app.post("/v1/repository.read")
 def read(body: dict, authorization: str = Header(default="")):
+    return invoke(body, authorization, "API")
+
+
+@app.post("/mcp")
+def mcp(
+    body: dict, authorization: str = Header(default=""), origin: str | None = Header(default=None)
+):
+    """Stateless JSON responses for the pilot worker's MCP tools client."""
+    if origin is not None or not authorization.startswith("Bearer "):
+        raise HTTPException(403, "local clients only")
+    request_id = body.get("id")
+
+    def error(code, message):
+        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+    if body.get("jsonrpc") != "2.0":
+        return error(-32600, "Invalid Request")
+    method = body.get("method")
+    if method == "notifications/initialized" and "id" not in body:
+        return Response(status_code=202)
+    if type(request_id) not in (str, int):
+        return error(-32600, "Invalid Request")
+    params = body.get("params", {})
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "edwp-eac", "version": "1.0"},
+        }
+    elif method == "tools/list":
+        result = {
+            "tools": [
+                {
+                    "name": "repository.read",
+                    "description": "Read the assigned repository summary",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"resource": {"type": "string"}},
+                        "required": ["resource"],
+                        "additionalProperties": False,
+                    },
+                    "annotations": {"readOnlyHint": True},
+                }
+            ]
+        }
+    elif method == "tools/call":
+        if (
+            not isinstance(params, dict)
+            or params.get("name") != "repository.read"
+            or set(params) != {"name", "arguments", "_meta"}
+        ):
+            return error(-32602, "Invalid tool parameters")
+        meta = params["_meta"]
+        context = meta.get("edwp/context") if isinstance(meta, dict) else None
+        if not isinstance(context, dict) or params["arguments"] != {
+            "resource": context.get("resource")
+        }:
+            return error(-32602, "Invalid resource mapping")
+        bundle = invoke({"context": context}, authorization, "MCP")
+        result = {
+            "content": [{"type": "text", "text": json.dumps(bundle, ensure_ascii=False)}],
+            "structuredContent": bundle,
+        }
+    else:
+        return error(-32601, "Method not found")
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def invoke(body, authorization, transport):
     try:
         context = body["context"]
-        ref = {"id": context["run_id"], "epoch": context["lease_epoch"]}
+        ref = {"id": context["run_id"], "epoch": context["lease_epoch"], "transport": transport}
         if set(body) != {"context"} or not authorization.startswith("Bearer "):
             raise ValueError
 
@@ -144,9 +207,7 @@ def read(body: dict, authorization: str = Header(default="")):
         live()
         rule = config["tenants"][context["tenant_id"]][context["resource"]]
         with sqlite3.connect(config["ledger"], timeout=5) as db:
-            db.execute(
-                "create table if not exists receipts(run text primary key, report text)"
-            )
+            db.execute("create table if not exists receipts(run text primary key, report text)")
             fresh = db.execute(
                 "insert or ignore into receipts(run) values(?)", (ref["id"],)
             ).rowcount
@@ -155,9 +216,7 @@ def read(body: dict, authorization: str = Header(default="")):
                 summary = inspect_repo(rule)
                 model(summary, rule, context)
                 report = json.dumps(summary, sort_keys=True, ensure_ascii=False)
-                db.execute(
-                    "update receipts set report=? where run=?", (report, ref["id"])
-                )
+                db.execute("update receipts set report=? where run=?", (report, ref["id"]))
                 db.commit()
             else:
                 report = db.execute(
