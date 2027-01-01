@@ -11,3 +11,24 @@
 配合 Octop 的 V6 控制面与 worker 部署。仅供本机试点，禁止将此端口直接暴露到公网。POST /mcp 使用无会话 JSON 响应，支持 2025-06-18 版的 initialize、notifications/initialized、tools/list 和 tools/call 子集。带浏览器 Origin 的请求拒绝访问。初始化和发现只提供静态元数据，实际调用通过 IAM、控制面实时租约和员工调用方式验证。
 
 工具 repository.read 仅接收 arguments.resource，必须等于运行上下文中的资源。EDWP 客户端通过 params._meta["edwp/context"] 传递上下文，Authorization 携带本轮短期令牌。服务端用可信控制面返回值逐项比对，不允许传入路径、命令、URL 或额外工具参数。返回 structuredContent.report 和 structuredContent.evidence，并保留文本结果。与 API 共用回执台账和撤销校验。该实现不提供远程 MCP 服务发现、通用客户端身份协商或写入工具。
+
+## V8 固定 HTTPS 查询
+
+在 broker.json 增加 http_routes_file，值为仅管理员可写的本地 JSON 文件绝对路径。以下示例中的租户、主体与登记编号需替换为实际 UUID。服务端从该文件读取目标地址，禁止任务传入 URL。origin 仅支持 HTTPS 主机和可选端口，不允许查询串、路径或用户信息。部署时通过出口策略限制允许访问的业务主机。
+
+```json
+{
+  "tenant-uuid": {
+    "principal-uuid": {
+      "TICKETS": {
+        "route": {"registry":"00000000-0000-4000-8000-000000000001","operation":"listTickets","path":"/tickets"},
+        "origin":"https://tickets.example.org",
+        "unseal_file":"/run/secrets/tickets.key",
+        "sealed_file":"/etc/edwp/tickets.enc"
+      }
+    }
+  }
+}
+```
+
+用 edwp/seal.py 从标准输入封装只读 Bearer 令牌，两个参数分别为新密钥文件和新密文文件路径。分开保管并限制读取权限。默认使用系统 CA，私有 CA 可另配 ca_file。禁用代理环境变量和重定向，只接收状态 200、未压缩的 application/json，最大 256 KiB。响应为数组或包含 items 数组的对象，仅将操作名和当页记录数量写入回执。每个 Run 复用已有台账，异常后结果未知需人工核对。撤销无法收回已发出的请求。

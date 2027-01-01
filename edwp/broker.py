@@ -1,9 +1,11 @@
-"""A single registered read-only Git capability. No client-supplied paths or URLs."""
+"""Registered read-only Git and HTTPS capabilities. No client-supplied paths or URLs."""
 
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import ssl
 import subprocess
 from pathlib import Path
 
@@ -186,7 +188,72 @@ def mcp(
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
-def invoke(body, authorization, transport):
+def http_rule(context):
+    routes = json.loads(Path(config["http_routes_file"]).read_text())
+    rule = routes[context["tenant_id"]][context["principal"]][context["resource"]]
+    if rule["route"] != context["http_route"]:
+        raise ValueError
+    return rule
+
+
+def inspect_http(rule):
+    origin = rule["origin"]
+    path = rule["route"]["path"]
+    if (
+        not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin)
+        or not re.fullmatch(r"/[a-zA-Z0-9_./~-]{0,239}", path)
+        or ".." in path
+        or "//" in path
+    ):
+        raise ValueError
+    secret = (
+        Fernet(Path(rule["unseal_file"]).read_bytes())
+        .decrypt(Path(rule["sealed_file"]).read_bytes())
+        .decode("ascii")
+    )
+    if not secret or not secret.isprintable():
+        raise ValueError
+    tls = ssl.create_default_context(cafile=rule.get("ca_file"))
+    with httpx.stream(
+        "GET",
+        origin + path,
+        verify=tls,
+        trust_env=False,
+        follow_redirects=False,
+        timeout=5,
+        headers={
+            "Authorization": "Bearer " + secret,
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        },
+    ) as response:
+        if (
+            response.status_code != 200
+            or response.headers.get("content-type", "").split(";")[0].strip().lower()
+            != "application/json"
+            or response.headers.get("content-encoding", "identity") != "identity"
+        ):
+            raise ValueError
+        raw = bytearray()
+        for chunk in response.iter_raw():
+            if len(raw) + len(chunk) > 262144:
+                raise ValueError
+            raw.extend(chunk)
+    value = json.loads(raw)
+    if isinstance(value, dict):
+        value = value.get("items")
+    if not isinstance(value, list):
+        raise ValueError
+    return {"operation": rule["route"]["operation"], "records": len(value)}
+
+
+@app.post("/v1/http.read")
+def http_read(body: dict, authorization: str = Header(default="")):
+    return invoke(body, authorization, "API", "http.read")
+
+
+def invoke(body, authorization, transport, capability="repository.read"):
+
     try:
         context = body["context"]
         ref = {"id": context["run_id"], "epoch": context["lease_epoch"], "transport": transport}
@@ -195,7 +262,7 @@ def invoke(body, authorization, transport):
 
         def live():
             actual = post(18701, "internal/live", ref, config["core"])
-            if actual != context or actual["capability"] != "repository.read":
+            if actual != context or actual["capability"] != capability:
                 raise ValueError
             post(
                 18702,
@@ -205,7 +272,11 @@ def invoke(body, authorization, transport):
             )
 
         live()
-        rule = config["tenants"][context["tenant_id"]][context["resource"]]
+        rule = (
+            http_rule(context)
+            if capability == "http.read"
+            else config["tenants"][context["tenant_id"]][context["resource"]]
+        )
         with sqlite3.connect(config["ledger"], timeout=5) as db:
             db.execute("create table if not exists receipts(run text primary key, report text)")
             fresh = db.execute(
@@ -213,8 +284,11 @@ def invoke(body, authorization, transport):
             ).rowcount
             db.commit()
             if fresh:
-                summary = inspect_repo(rule)
-                model(summary, rule, context)
+                if capability == "http.read":
+                    summary = inspect_http(rule)
+                else:
+                    summary = inspect_repo(rule)
+                    model(summary, rule, context)
                 report = json.dumps(summary, sort_keys=True, ensure_ascii=False)
                 db.execute("update receipts set report=? where run=?", (report, ref["id"]))
                 db.commit()
@@ -230,6 +304,7 @@ def invoke(body, authorization, transport):
         return {"report": report, "evidence": digest}
     except (
         InvalidToken,
+        RecursionError,
         ValueError,
         KeyError,
         TypeError,
