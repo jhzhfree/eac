@@ -8,6 +8,7 @@ import sqlite3
 import ssl
 import subprocess
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -355,3 +356,95 @@ def invoke(body, authorization, transport, capability="repository.read"):
         sqlite3.Error,
     ):
         raise HTTPException(403, "capability unavailable") from None
+
+
+def archive_call(ctx, rule):
+    route = rule["route"]
+    submit = ctx["action"] == "sendarchive"
+    origin = route["origin"]
+    path = route["submit" if submit else "lookup"]
+    if (
+        ctx["route"] != route
+        or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin)
+        or not re.fullmatch(r"/[a-zA-Z0-9_./~-]{0,239}", path)
+        or ".." in path
+        or "//" in path
+        or not re.fullmatch("[0-9a-f]{64}", ctx["digest"])
+    ):
+        raise ValueError
+    key = ctx["request"]
+    secret = (
+        Fernet(Path(rule["unseal_file"]).read_bytes())
+        .decrypt(Path(rule["sealed_file"]).read_bytes())
+        .decode("ascii")
+    )
+    tls = ssl.create_default_context(cafile=rule.get("ca_file"))
+    if submit:
+        # Commit before sending. A missing response must never retry a POST.
+        with sqlite3.connect(config["ledger"], timeout=2) as db:
+            db.execute("create table if not exists archives(request text primary key)")
+            db.execute("insert into archives values(?)", (key,))
+    with httpx.stream(
+        "POST" if submit else "GET",
+        origin + path,
+        headers={
+            "Authorization": "Bearer " + secret,
+            "Idempotency-Key": key,
+            "Accept-Encoding": "identity",
+            "Cache-Control": "no-store",
+        },
+        json={"run": ctx["run"], "digest": ctx["digest"]} if submit else None,
+        verify=tls,
+        follow_redirects=False,
+        trust_env=False,
+        timeout=4,
+    ) as response:
+        if (
+            response.status_code not in (200, 201)
+            or response.headers.get("content-type", "").split(";")[0] != "application/json"
+        ):
+            raise ValueError
+        raw = bytearray()
+        for chunk in response.iter_raw():
+            if len(raw) + len(chunk) > 4096:
+                raise ValueError
+            raw.extend(chunk)
+    result = json.loads(raw)
+    if (
+        result["request"] != key
+        or result["state"] != "ARCHIVED"
+        or result["run"] != ctx["run"]
+        or result["digest"] != ctx["digest"]
+    ):
+        raise ValueError
+    return {"request": key, "receipt": str(UUID(result["receipt"]))}
+
+
+@app.post("/v1/archive")
+def archive(body: dict, authorization: str = Header(default="")):
+    try:
+        if not authorization.startswith("Bearer ") or body["action"] not in (
+            "sendarchive",
+            "checkarchive",
+        ):
+            raise ValueError
+        post(
+            18702,
+            "v1/archiveverify",
+            {"context": body, "token": authorization[7:]},
+            config["verify"],
+        )
+        rules = json.loads(Path(config["archives_file"]).read_text())
+        return archive_call(body, rules[body["tenant_id"]][body["principal"]][body["resource"]])
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        InvalidToken,
+        sqlite3.Error,
+        httpx.HTTPError,
+        OSError,
+        RecursionError,
+    ):
+        raise HTTPException(409, "archive not confirmed") from None

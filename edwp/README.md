@@ -38,3 +38,14 @@
 在 route 内增加与控制面和 IAM 完全相同的 `"query":{"status":["open","closed"]}`。EAC 复核参数集合及枚举值后交由 HTTP 客户端编码。路径和目标地址仍固定，不允许任务直接追加查询串。
 
 可在 route 同级添加 `"group_by":{"field":"priority","values":["high","low"]}`。仅统计返回数组内每条记录的顶层字段，按列出的非敏感字符串计数，非字符串、缺失或未登记值统一计入“其他”。最多 16 个允许值，使用 1 至 32 个英文字母、数字、点、短横线或下划线。默认只返回记录数。报告会显示字段名、登记标签和数量，不适用于可能由小样本计数推断个人身份的分类。此功能不提供匿名性保证。
+
+### V11 外部摘要归档
+
+默认关闭。broker.json 的 archives_file 指向仅管理员可写的本地 JSON，start.py 的新试点配置使用 archive-broker.json。按 tenant UUID → principal UUID → 资源名配置以下对象。使用独立的下游归档凭证，通过 seal.py 封装，并保护解密密钥。可另配 ca_file。限制出口仅可访问指定 HTTPS 主机。
+
+```json
+{"route":{"registry":"registry-uuid","origin":"https://archive.example.org","submit":"/archive","lookup":"/archive/status"},
+ "unseal_file":"/run/secrets/archive.key","sealed_file":"/etc/edwp/archive.enc"}
+```
+
+本机 /v1/archive 调用 IAM 复验后，使用申请 UUID 作为 Idempotency-Key。发送前先持久化 SQLite 占位，不论结果如何均不重复 POST。下游必须按此键去重，并支持相同键 GET 查证。POST 的 JSON 仅含 run 和 digest。成功响应须为 200 或 201 的 application/json（最多 4096 字节），返回 request、run、digest、state 和 receipt，前三项必须匹配原始请求，state 必须为 ARCHIVED，receipt 为 UUID。未匹配、重定向、超时或断连都不确认。需要持久化并备份 ledger，不得将该试点当作跨节点恰好一次保证。
