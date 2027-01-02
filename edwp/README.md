@@ -49,3 +49,7 @@
 ```
 
 本机 /v1/archive 调用 IAM 复验后，使用申请 UUID 作为 Idempotency-Key。发送前先持久化 SQLite 占位，不论结果如何均不重复 POST。下游必须按此键去重，并支持相同键 GET 查证。POST 的 JSON 仅含 run 和 digest。成功响应须为 200 或 201 的 application/json（最多 4096 字节），返回 request、run、digest、state 和 receipt，前三项必须匹配原始请求，state 必须为 ARCHIVED，receipt 为 UUID。未匹配、重定向、超时或断连都不确认。需要持久化并备份 ledger，不得将该试点当作跨节点恰好一次保证。
+
+### V14 发送前检查
+
+配套部署 IAM 和 Octop V14。probearchive 使用独立动作令牌，仅向已配置的 lookup 路径发送 HTTPS HEAD，沿用密封的服务凭证和 TLS 信任配置。禁用重定向，不发送任务正文、摘要或幂等键，不占用发送记录。仅 2xx 视为可达。目标须支持 HEAD，其他响应（含 405）会阻止 Core 发送。检查结果有效期由 Core 控制为 5 分钟。

@@ -379,6 +379,17 @@ def archive_call(ctx, rule):
         .decode("ascii")
     )
     tls = ssl.create_default_context(cafile=rule.get("ca_file"))
+    if ctx["action"] == "probearchive":
+        with httpx.stream(
+            "HEAD",
+            origin + path,
+            headers={"Authorization": "Bearer " + secret},
+            verify=tls,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=4,
+        ) as response:
+            return {"request": key, "healthy": 200 <= response.status_code < 300}
     if submit:
         # Commit before sending. A missing response must never retry a POST.
         with sqlite3.connect(config["ledger"], timeout=2) as db:
@@ -426,6 +437,7 @@ def archive(body: dict, authorization: str = Header(default="")):
         if not authorization.startswith("Bearer ") or body["action"] not in (
             "sendarchive",
             "checkarchive",
+            "probearchive",
         ):
             raise ValueError
         post(

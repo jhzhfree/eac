@@ -43,9 +43,7 @@ class ReadTest(unittest.TestCase):
             "lookup": "/status",
         }
         rule = dict(self.rule, route=route)
-        self.broker.config["ledger"] = str(
-            self.rule["unseal_file"].parent / "ledger.db"
-        )
+        self.broker.config["ledger"] = str(self.rule["unseal_file"].parent / "ledger.db")
         ctx = {
             "request": str(uuid4()),
             "run": str(uuid4()),
@@ -62,11 +60,22 @@ class ReadTest(unittest.TestCase):
         }
         return ctx, rule, result
 
+    def test_probe_only_checks_lookup_without_payload(self):
+        ctx, rule, _ = self.archive_case()
+        ctx["action"] = "probearchive"
+        for code in (204, 302, 503):
+            with patch.object(httpx, "stream") as stream:
+                stream.return_value.__enter__.return_value.status_code = code
+                self.assertEqual(self.broker.archive_call(ctx, rule)["healthy"], code == 204)
+                self.assertEqual(
+                    stream.call_args.args, ("HEAD", ctx["route"]["origin"] + ctx["route"]["lookup"])
+                )
+                self.assertFalse(stream.call_args.kwargs["follow_redirects"])
+                self.assertNotIn("json", stream.call_args.kwargs)
+
     def test_archive_timeout_allows_only_lookup(self):
         ctx, rule, result = self.archive_case()
-        with patch.object(
-            httpx, "stream", side_effect=httpx.ReadTimeout("receipt lost")
-        ) as submit:
+        with patch.object(httpx, "stream", side_effect=httpx.ReadTimeout("receipt lost")) as submit:
             with self.assertRaises(httpx.ReadTimeout):
                 self.broker.archive_call(ctx, rule)
             with self.assertRaises(sqlite3.IntegrityError):
@@ -90,19 +99,13 @@ class ReadTest(unittest.TestCase):
             response.status_code = 201
             response.headers = {"content-type": "application/json"}
             response.iter_raw.return_value = [json.dumps(result).encode()]
-            self.assertEqual(
-                self.broker.archive_call(ctx, rule)["receipt"], result["receipt"]
-            )
-            self.assertEqual(
-                stream.call_args.kwargs["headers"]["Idempotency-Key"], ctx["request"]
-            )
+            self.assertEqual(self.broker.archive_call(ctx, rule)["receipt"], result["receipt"])
+            self.assertEqual(stream.call_args.kwargs["headers"]["Idempotency-Key"], ctx["request"])
             with self.assertRaises(sqlite3.IntegrityError):
                 self.broker.archive_call(ctx, rule)
             stream.assert_called_once()
             for key in ("request", "run", "digest", "state"):
-                response.iter_raw.return_value = [
-                    json.dumps({**result, key: "wrong"}).encode()
-                ]
+                response.iter_raw.return_value = [json.dumps({**result, key: "wrong"}).encode()]
                 with self.assertRaises(ValueError):
                     self.broker.archive_call(dict(ctx, action="checkarchive"), rule)
                 self.assertEqual(stream.call_args.args[0], "GET")
